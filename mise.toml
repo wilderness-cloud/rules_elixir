@@ -1,0 +1,16 @@
+# Developer tools. Bazel fetches its own OTP and Elixir; these are for running
+# the driver self-test and the examples' Mix projects. Keep the versions in step
+# with the examples' elixir.toolchain(...).
+[tools]
+bazel = "9.3.2"
+buildifier = "10.2.0"
+elixir = "1.20.1-otp-29"
+erlang = "29.1.2"
+
+[tasks.driver]
+description = "Self-test the driver behind every action and test, without Bazel"
+run = "tests/driver/run.sh"
+
+[tasks.format]
+description = "Format every Starlark file"
+run = "git ls-files -z '*.bzl' '*.bazel' | xargs -0 buildifier -mode=fix"

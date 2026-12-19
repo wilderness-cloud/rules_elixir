@@ -1,0 +1,117 @@
+# rules_elixir
+
+First-class Elixir and Erlang for Bazel 9, on Linux and macOS 15+ (amd64 and
+arm64). Bazel compiles, tests and releases your apps itself: no action runs a
+Mix task. `mix.exs` and `mix.lock` stay the source of truth for dependencies,
+and `iex -S mix` / `mix phx.server` still work for development.
+
+```starlark
+# MODULE.bazel
+bazel_dep(name = "rules_elixir", version = "0.0.0")
+git_override(
+    module_name = "rules_elixir",
+    remote = "https://github.com/wilderness-cloud/rules_elixir.git",
+    commit = "…",
+)
+
+elixir = use_extension("@rules_elixir//elixir:extensions.bzl", "elixir")
+elixir.toolchain(
+    otp_version = "29.1.2",
+    # One per platform you build on or for: linux_{amd64,arm64} (builds.hex.pm's
+    # builds.txt) and macos_{amd64,arm64} (erlef/otp_builds' builds/*.csv).
+    otp_sha256 = {"linux_amd64": "…", "macos_arm64": "…"},
+    elixir_version = "1.20.1",
+    elixir_sha256 = "…",  # elixir-otp-29.zip
+)
+elixir.lock(name = "app_deps", lockfile = "//apps/app:mix.lock", mix_exs = "//apps/app:mix.exs")
+use_repo(elixir, "app_deps", "elixir_deps", "elixir_toolchains")
+register_toolchains("@elixir_toolchains//:all")
+```
+
+```starlark
+# apps/app/BUILD.bazel
+load("@app_deps//:mix.bzl", "mix_build_deps", "mix_deps")
+load("@rules_elixir//elixir:defs.bzl", "elixir_app", "elixir_config", "elixir_release", "elixir_test")
+
+elixir_config(name = "config", entry = "config/config.exs",
+              srcs = glob(["config/*.exs"], exclude = ["config/runtime.exs"]),
+              runtime = "config/runtime.exs")
+
+elixir_app(
+    name = "app",
+    srcs = glob(["lib/**/*.ex"]) + select({
+        "@rules_elixir//elixir/settings:test": glob(["test/support/**/*.ex"]),
+        "//conditions:default": [],
+    }),
+    config = ":config",
+    mix_exs = "mix.exs",
+    mod = "App.Application",
+    extra_applications = ["logger"],
+    priv = glob(["priv/**"]),
+    build_deps = mix_build_deps(),  # from mix.exs: runtime: false
+    deps = mix_deps(),              # from mix.exs: the rest, per Mix env
+)
+
+elixir_test(name = "test", app = ":app", config = ":config",
+            srcs = glob(["test/**/*_test.exs"]), test_helper = "test/test_helper.exs",
+            ecto_repos = ["App.Repo"], services = [":postgres"])
+
+elixir_release(name = "release", app = ":app", config = ":config",
+               mix_exs = "mix.exs", rel = glob(["rel/**"]))
+```
+
+## API
+
+| Symbol | Purpose |
+|---|---|
+| `elixir.toolchain` | Prebuilt OTP (builds.hex.pm on Linux, erlef/otp_builds on macOS 15+) and precompiled Elixir, pinned and relocatable. Registers two toolchain types: `toolchain_type` (compiles, resolved against the exec platform) and `runtime_toolchain_type` (the OTP a release ships, resolved against the target, so arm64 releases build on amd64) |
+| `elixir.lock` | A `mix.lock` → `@<name>` hub of Hex/git package repos, BUILD files generated from each package's mix.exs/rebar.config |
+| `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, so a BUILD file needn't list them |
+| `elixir.override` | Per-package: `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps` |
+| `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs` |
+| `elixir_config` | `config/*.exs` as compile-time config |
+| `elixir_test` | ExUnit as a Bazel test (JUnit XML, sharding, `--test_filter`, services, Ecto setup); `bazel coverage` writes LCOV (cover-compiled from debug info, `test_coverage[:ignore_modules]` honoured) |
+| `elixir_run_test` | `mix run [--no-start] -e '…'` as a test, e.g. an architecture check from a precommit alias |
+| `elixir_format_test` | `mix format --check-formatted` via `Mix.Tasks.Format.formatter_for_file/2` (`import_deps` from Hex package repos, plugins from Bazel-built apps) |
+| `mix_lock_test` | `mix deps.unlock --unused` as a check, over the hub's `:graph` with Mix's converge semantics |
+| `elixir_iex` | `bazel run` → `iex -S mix` on the Bazel-built closure |
+| `test_service` | A process started per test (free or fixed ports, readiness, exported env) |
+| `elixir_release` | `mix release`'s output, assembled with Mix.Release's public functions |
+| `@rules_elixir//phoenix:defs.bzl` | `phoenix_assets` (esbuild/tailwind), `phoenix_digest` (phx.digest) |
+| `@elixir_deps//:<pkg>` | Lock-agnostic alias for shared libraries (resolves against the root's `hub`) |
+| `//elixir/settings:{env,config,hub}` | Mix env, compile-time config, active lock (set by root targets' transitions) |
+
+## Design
+
+- **One action per OTP application.** Elixir resolves macros, structs and
+  protocols across an app in one pass, so per-module actions would re-expand
+  the same macros in every action.
+- **Config is a configuration.** Mix compiles deps inside the root project's
+  config. A root target (`config = …`) transitions its graph, giving one
+  configuration per app, as each Mix project gets one `_build`.
+- **Mix as a library, never as a build tool.** Mix's modules are used as
+  libraries: `Config.Reader`, `Mix.Project` state for compile-time callers,
+  the custom-compiler protocol (`after_compiler`), and `Mix.Release`'s
+  assembly functions. `deps.get`, `compile` and `release` never run.
+- **No host leakage.** Actions get no HOME, no `~/.mix`, no Hex cache and no
+  host OpenSSL. Everything they read is a declared input.
+
+## Testing the rules
+
+`tests/driver/run.sh` exercises the driver (the Elixir program behind every
+action and test) without Bazel, in under 30s. It compiles the driver with
+`--warnings-as-errors`, then runs compile, test, run, format, lock and the IEx
+entry against a fixture app from fake sandbox execroots, plus the script behind
+`mix.bzl`. Each command is
+checked for both outcomes: it passes on good input, and fails on the input it
+exists to catch (drift, a failing test, an unformatted file, an orphaned lock
+entry). It also checks that output is byte-identical across sandboxes, and that
+compiling leaves nothing in the temp directory, which macOS's sandbox shares
+between actions.
+
+```sh
+mise run driver
+```
+
+The fixture keeps `mix.exs.fixture` / `mix.lock.fixture` under those names so
+editors and Dependabot don't treat it as a real project.

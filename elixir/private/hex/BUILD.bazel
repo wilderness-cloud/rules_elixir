@@ -1,0 +1,6 @@
+exports_files([
+    "inspect.exs",
+    "project.exs",
+    "recipes.bzl",
+    "repositories.bzl",
+])

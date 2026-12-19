@@ -1,0 +1,31 @@
+"""rules_elixir — first-class Elixir / Erlang for Bazel.
+
+Bazel owns the whole BEAM build:
+
+  * toolchains  — prebuilt OTP (builds.hex.pm; erlef/otp_builds for macOS) +
+                  precompiled Elixir, pinned by sha256, relocatable,
+                  registered per exec platform
+  * hex         — every `mix.lock` becomes a hub of per-package repositories,
+                  fetched from repo.hex.pm by outer checksum; each package's
+                  BUILD file is generated from its own mix.exs / rebar.config
+  * compile     — erlang_app / elixir_app compile one OTP application per
+                  action (erlc + Kernel.ParallelCompiler in a single VM)
+  * config      — compile-time application config travels as a configuration
+                  transition, so deps are compiled against the consuming app's
+                  config exactly the way Mix compiles _build/<env>/lib
+  * test        — elixir_test runs ExUnit as a `bazel test`
+  * release     — elixir_release assembles an OTP release (erts, boot scripts,
+                  sys.config, runtime.exs provider) with no Mix project
+
+No action runs a Mix task. Mix's *library* modules (Config.Reader,
+Mix.Release's boot/sys.config builders) are used as plain libraries.
+"""
+
+module(
+    name = "rules_elixir",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "rules_cc", version = "0.2.17")

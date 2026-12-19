@@ -1,0 +1,11 @@
+package(default_visibility = ["//visibility:public"])
+
+# The rules_elixir driver: plain Elixir modules, precompiled once per
+# toolchain (see //elixir/private:toolchain.bzl) and put on the code path of
+# every BEAM action. run.exs is the entry script passed after -extra.
+filegroup(
+    name = "srcs",
+    srcs = glob(["*.ex"]),
+)
+
+exports_files(["run.exs"])

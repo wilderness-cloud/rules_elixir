@@ -1,0 +1,6 @@
+ignore_directories([
+    # Workspaces of their own, which use these rules as an outside project would.
+    "examples",
+    "**/_build",
+    "**/deps",
+])

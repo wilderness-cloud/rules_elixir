@@ -1,0 +1,397 @@
+"""elixir_test — ExUnit as a Bazel test; elixir_run_test — `mix run -e` as one.
+
+    elixir_test(
+        name = "test",
+        app = ":shop",                      # compiled in the test env
+        config = ":config",
+        srcs = glob(["test/**/*_test.exs"]),
+        test_helper = "test/test_helper.exs",
+        data = glob(["test/features/**"]),
+        services = [":cockroach", ":valkey"],
+        ecto_repos = ["Shop.Repo"],
+    )
+
+The test target transitions its graph to env "test" (and the app's config),
+so `app` is compiled with test-only deps and elixirc_paths(:test) via
+`select(@rules_elixir//elixir/settings:test)` — the same app target serves
+build, test and release. Protocols are consolidated over the test closure
+(what `mix test` does), services are started per test run, Ecto repos are
+created and migrated before the app boots (the `ecto.create`/`ecto.migrate`
+half of the conventional `test` alias), and results are reported as JUnit XML.
+
+`bazel coverage` works like `mix test --cover`: the modules of every app the
+--instrumentation_filter selects are cover-compiled from their debug info
+before the app starts, mix.exs `test_coverage: [ignore_modules: ...]` is
+honoured, and line counts are written as LCOV for Bazel's merger (one
+combined report with --combined_report=lcov).
+
+    elixir_run_test(
+        name = "boundaries",
+        app = ":api",
+        expr = "Shop.Boundaries.check!()",
+    )
+
+runs an expression with the app loaded but not started — the test-world
+equivalent of a `mix run --no-start -e '...'` alias in `mix precommit` —
+and fails if it raises.
+"""
+
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
+load(":beam_app.bzl", "ROOT_FLAGS", "package_short_dir", "root_settings")
+load(":providers.bzl", "ElixirConfigInfo", "ErlangAppInfo")
+load(":service.bzl", "TestServiceInfo", "services_script")
+load(":toolchain.bzl", "BEAM_TOOLCHAIN_TYPE", "beam_base_args", "beam_inputs", "beam_runfiles_args", "runfiles_path")
+
+def _test_transition_impl(settings, attr):
+    return root_settings(settings, attr, env = getattr(attr, "mix_env", "") or "test")
+
+test_transition = transition(
+    implementation = _test_transition_impl,
+    inputs = ROOT_FLAGS,
+    outputs = ROOT_FLAGS,
+)
+
+def consolidate_protocols(ctx, tc, lib_dirs, name):
+    """Declares the protocol consolidation action over `lib_dirs`."""
+    out = ctx.actions.declare_directory(name)
+    spec = ctx.actions.declare_file(name + ".json")
+    ctx.actions.write(spec, json.encode({
+        "out": out.path,
+        "code_paths": [d.path + "/ebin" for d in lib_dirs.to_list()],
+    }))
+    args = ctx.actions.args()
+    args.add_all(beam_base_args(tc))
+    args.add_all(["-s", "elixir", "start_cli", "-extra", tc.driver_run.path, "consolidate", spec.path])
+    ctx.actions.run(
+        executable = tc.erl,
+        arguments = [args],
+        inputs = depset([spec], transitive = [lib_dirs, beam_inputs(tc)]),
+        outputs = [out],
+        env = tc.env,
+        mnemonic = "ElixirConsolidate",
+        progress_message = "Consolidating protocols for %{label}",
+    )
+    return out
+
+def _coverage_ebins(ctx, lib_dirs):
+    """Ebins of the apps whose sources --instrumentation_filter selected."""
+    if not ctx.configuration.coverage_enabled:
+        return []
+    instrumented = depset(transitive = [
+        t[InstrumentedFilesInfo].instrumented_files
+        for t in [ctx.attr.app] + ctx.attr.deps
+        if InstrumentedFilesInfo in t
+    ])
+    packages = {(f.owner.repo_name, f.owner.package): True for f in instrumented.to_list()}
+    return [
+        d.short_path + "/ebin"
+        for d in lib_dirs.to_list()
+        if (d.owner.repo_name, d.owner.package) in packages
+    ]
+
+def _closure(ctx):
+    """Lib dirs of the app under test, its deps, and the extra test deps."""
+    return depset(transitive = [ctx.attr.app[ErlangAppInfo].transitive_lib_dirs] + [
+        d[ErlangAppInfo].transitive_lib_dirs
+        for d in ctx.attr.deps
+    ])
+
+def _write_launcher(ctx, tc, command, spec_file, services = [], interactive = False):
+    """The executable every BEAM test (and `bazel run` target) runs.
+
+    It runs from the main repository's runfiles directory, exports the BEAM
+    environment and the target's `env` (shell-expanded), starts `services`,
+    and execs the toolchain's erl — on the driver (`command`), or, when
+    `interactive`, as `iex` does (`-user elixir +iex`, stdin kept) with the
+    driver's RulesElixir.Shell.setup/1 evaluated before the prompt.
+    """
+
+    # Not named after the target: `elixir_test(name = "test")` in a Mix
+    # project would put a file at <pkg>/test in runfiles, shadowing the test/
+    # directory the suite reads from.
+    launcher = ctx.actions.declare_file(ctx.label.name + "." + command + ".sh")
+    if interactive:
+        # -noinput would leave IEx without a terminal.
+        args = [a for a in beam_runfiles_args(tc) if a != "-noinput"]
+
+        # Foreground, not exec: a services trap (if any) must still fire on exit.
+        run = "\"$_runfiles_main/{erl}\" {args} -user elixir -extra --no-halt +iex -e 'RulesElixir.Shell.setup(\"{spec}\")' \"$@\"".format(
+            erl = runfiles_path(tc.erl.path),
+            args = " ".join(["'{}'".format(a) for a in args]),
+            spec = spec_file.short_path,
+        )
+    else:
+        run = "set +e\n\"$_runfiles_main/{erl}\" {args} -s elixir start_cli -extra '{driver}' {command} '{spec}' \"$@\"\n_status=$?\nexit $_status".format(
+            erl = runfiles_path(tc.erl.path),
+            args = " ".join(["'{}'".format(a) for a in beam_runfiles_args(tc)]),
+            driver = tc.driver_run.short_path,
+            command = command,
+            spec = spec_file.short_path,
+        )
+
+    env = getattr(ctx.attr, "env", {})
+    ctx.actions.write(launcher, """#!/usr/bin/env bash
+# Generated by rules_elixir ({kind} {label}).
+set -euo pipefail
+_runfiles_main="$PWD"
+{beam_env}
+{user_env}
+{services}
+{run}
+""".format(
+        kind = ctx.attr._kind,
+        label = str(ctx.label),
+        beam_env = "\n".join(["export {}='{}'".format(k, v) for k, v in tc.env.items()]),
+        # Double-quoted: `env` values may reference ${TEST_TMPDIR} and friends.
+        user_env = "\n".join(["export {}=\"{}\"".format(k, v.replace("\"", "\\\"")) for k, v in env.items()]),
+        services = services_script(services),
+        run = run,
+    ), is_executable = True)
+    return launcher
+
+def _beam_test(ctx, command, lib_dirs, spec, interactive = False):
+    """The common half of a BEAM test: consolidation, spec, launcher, runfiles.
+
+    Returns:
+        DefaultInfo
+    """
+    tc = ctx.toolchains[BEAM_TOOLCHAIN_TYPE]
+    app = ctx.attr.app[ErlangAppInfo]
+    config = ctx.attr._config[ElixirConfigInfo]
+    env = ctx.attr._env[BuildSettingInfo].value
+
+    consolidated = consolidate_protocols(ctx, tc, lib_dirs, ctx.label.name + ".consolidated")
+
+    spec = spec | {
+        "app": app.app_name,
+        "mix_env": env,
+        "project_dir": ctx.attr.project_dir or package_short_dir(ctx.attr.app.label),
+        "consolidated": consolidated.short_path,
+        "code_paths": [d.short_path + "/ebin" for d in lib_dirs.to_list()],
+        "config": {"entry": config.entry.short_path, "env": env} if config.entry else None,
+        "mix_exs": ctx.file.mix_exs.short_path if ctx.file.mix_exs else None,
+        "env_vars": ctx.attr.env,
+    }
+    spec_file = ctx.actions.declare_file(ctx.label.name + "." + command + ".json")
+    ctx.actions.write(spec_file, json.encode(spec))
+
+    services = [s[TestServiceInfo] for s in getattr(ctx.attr, "services", [])]
+    launcher = _write_launcher(ctx, tc, command, spec_file, services, interactive)
+
+    runfiles = ctx.runfiles(
+        files = getattr(ctx.files, "srcs", []) + ctx.files.data + [spec_file, consolidated] +
+                ([ctx.file.test_helper] if getattr(ctx.file, "test_helper", None) else []) +
+                ([ctx.file.mix_exs] if ctx.file.mix_exs else []) +
+                ([config.runtime] if config.runtime else []),
+        transitive_files = depset(transitive = [lib_dirs, config.files, beam_inputs(tc)]),
+    )
+    for s in services:
+        runfiles = runfiles.merge(s.runfiles)
+    for d in ctx.attr.data:
+        runfiles = runfiles.merge(d[DefaultInfo].default_runfiles)
+
+    return DefaultInfo(executable = launcher, runfiles = runfiles)
+
+def _elixir_test_impl(ctx):
+    lib_dirs = _closure(ctx)
+    default = _beam_test(ctx, "test", lib_dirs, {
+        "test_files": [f.short_path for f in ctx.files.srcs],
+        "test_helper": ctx.file.test_helper.short_path if ctx.file.test_helper else None,
+        "no_start": ctx.attr.no_start,
+        "ecto_repos": ctx.attr.ecto_repos,
+        "allow_empty": ctx.attr.allow_empty,
+        "coverage_ebins": _coverage_ebins(ctx, lib_dirs),
+    })
+    return [
+        default,
+        # Lets Bazel write this test's COVERAGE_MANIFEST (the instrumented
+        # sources of the app and its deps, as filtered).
+        coverage_common.instrumented_files_info(ctx, dependency_attributes = ["app", "deps"]),
+    ]
+
+def _elixir_run_test_impl(ctx):
+    default = _beam_test(ctx, "run", _closure(ctx), {
+        "expr": ctx.attr.expr,
+        "start": ctx.attr.start,
+    })
+    return [default]
+
+def _elixir_iex_impl(ctx):
+    config = ctx.attr._config[ElixirConfigInfo]
+    default = _beam_test(ctx, "iex", _closure(ctx), {
+        "start": ctx.attr.start,
+        # `iex -S mix` loads config/runtime.exs too.
+        "runtime_config": config.runtime.short_path if config.runtime else None,
+    }, interactive = True)
+    return [default]
+
+def _elixir_format_test_impl(ctx):
+    tc = ctx.toolchains[BEAM_TOOLCHAIN_TYPE]
+    plugins = depset(transitive = [p[ErlangAppInfo].transitive_lib_dirs for p in ctx.attr.plugins])
+
+    # import_deps: each label is a Hex package's files (`@hub//:<pkg>.files`);
+    # its repo root holds the package's .formatter.exs.
+    deps_paths = {}
+    for target in ctx.attr.import_deps:
+        files = target.files.to_list()
+        if not files:
+            fail("{}: import_deps entry {} has no files".format(ctx.label, target.label))
+        root = files[0].owner.workspace_root
+        name = root.rpartition("__")[2] if "__" in root else target.label.name.removesuffix(".files")
+        deps_paths[name] = runfiles_path(root)
+
+    spec_file = ctx.actions.declare_file(ctx.label.name + ".format.json")
+    ctx.actions.write(spec_file, json.encode({
+        "project_dir": ctx.attr.project_dir or package_short_dir(ctx.label),
+        "mix_exs": ctx.file.mix_exs.short_path if ctx.file.mix_exs else None,
+        "code_paths": [d.short_path + "/ebin" for d in plugins.to_list()],
+        "deps_paths": deps_paths,
+    }))
+    launcher = _write_launcher(ctx, tc, "format", spec_file)
+    runfiles = ctx.runfiles(
+        files = ctx.files.srcs + [spec_file] + ([ctx.file.mix_exs] if ctx.file.mix_exs else []),
+        transitive_files = depset(transitive = [plugins, beam_inputs(tc)] + [t.files for t in ctx.attr.import_deps]),
+    )
+    return [DefaultInfo(executable = launcher, runfiles = runfiles)]
+
+def _mix_lock_test_impl(ctx):
+    tc = ctx.toolchains[BEAM_TOOLCHAIN_TYPE]
+    spec_file = ctx.actions.declare_file(ctx.label.name + ".lock.json")
+    ctx.actions.write(spec_file, json.encode({
+        "project_dir": package_short_dir(ctx.label),
+        "mix_exs": ctx.file.mix_exs.short_path,
+        "lockfile": ctx.file.lock.short_path,
+        "graph": [f.short_path for f in ctx.files.graph],
+        "path_deps": [f.short_path for f in ctx.files.path_deps],
+    }))
+    launcher = _write_launcher(ctx, tc, "lock", spec_file)
+    runfiles = ctx.runfiles(
+        files = [spec_file, ctx.file.mix_exs, ctx.file.lock] + ctx.files.graph + ctx.files.path_deps,
+        transitive_files = beam_inputs(tc),
+    )
+    return [DefaultInfo(executable = launcher, runfiles = runfiles)]
+
+_COMMON_TEST_ATTRS = {
+    "app": attr.label(providers = [ErlangAppInfo], mandatory = True, doc = "The application under test."),
+    "deps": attr.label_list(providers = [ErlangAppInfo], doc = "Extra apps on the test code path."),
+    "data": attr.label_list(allow_files = True, doc = "Fixtures, feature files, support .exs."),
+    "config": attr.label(providers = [ElixirConfigInfo], doc = "The app's config."),
+    "hub": attr.string(doc = "mix.lock hub for shared libraries (see //elixir/settings:hub)."),
+    "mix_exs": attr.label(allow_single_file = ["mix.exs"]),
+    "project_dir": attr.string(doc = "Working directory, relative to the runfiles root (defaults to the app's package)."),
+    "services": attr.label_list(providers = [TestServiceInfo]),
+    "env": attr.string_dict(doc = "Test environment; values are shell-expanded (${TEST_TMPDIR}...)."),
+    "_config": attr.label(default = "//elixir/settings:config", providers = [ElixirConfigInfo]),
+    "_env": attr.label(default = "//elixir/settings:env"),
+}
+
+elixir_test = rule(
+    implementation = _elixir_test_impl,
+    test = True,
+    cfg = test_transition,
+    attrs = _COMMON_TEST_ATTRS | {
+        "srcs": attr.label_list(allow_files = [".exs"], doc = "Test files (*_test.exs)."),
+        "test_helper": attr.label(allow_single_file = [".exs"]),
+        "ecto_repos": attr.string_list(doc = "Repos to storage_up + migrate before the app starts."),
+        "no_start": attr.bool(default = False, doc = "Do not start the app (mix test --no-start)."),
+        "allow_empty": attr.bool(default = False),
+        "_kind": attr.string(default = "elixir_test"),
+        # `bazel coverage`: Bazel runs this over the LCOV the runner writes to
+        # $COVERAGE_DIR (one report per test; --combined_report merges them).
+        "_lcov_merger": attr.label(
+            default = configuration_field(fragment = "coverage", name = "output_generator"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    toolchains = [BEAM_TOOLCHAIN_TYPE],
+)
+
+elixir_run_test = rule(
+    implementation = _elixir_run_test_impl,
+    test = True,
+    cfg = test_transition,
+    doc = "Evaluates `expr` with `app` loaded (not started); passes unless it raises.",
+    attrs = _COMMON_TEST_ATTRS | {
+        "expr": attr.string(mandatory = True, doc = "Elixir expression, as given to `mix run -e`."),
+        "start": attr.bool(default = False, doc = "Start the app first (`mix run -e` without --no-start)."),
+        "mix_env": attr.string(
+            default = "test",
+            values = ["dev", "test", "prod"],
+            doc = "Mix env to compile and evaluate in (`mix precommit` aliases run in :test).",
+        ),
+        "_kind": attr.string(default = "elixir_run_test"),
+    },
+    toolchains = [BEAM_TOOLCHAIN_TYPE],
+)
+
+elixir_iex = rule(
+    implementation = _elixir_iex_impl,
+    executable = True,
+    cfg = test_transition,
+    doc = """`iex -S mix` against the Bazel-built closure: `bazel run //apps/shop:iex`.
+
+The app is compiled for `mix_env` (dev by default) against its config,
+config/runtime.exs is loaded, and the app is started before the prompt.
+Useful to poke at exactly what CI built and tested.""",
+    attrs = _COMMON_TEST_ATTRS | {
+        "start": attr.bool(default = True, doc = "Start the app (`iex -S mix`); False is `iex -S mix run --no-start`."),
+        "mix_env": attr.string(default = "dev", values = ["dev", "test", "prod"]),
+        "_kind": attr.string(default = "elixir_iex"),
+    },
+    toolchains = [BEAM_TOOLCHAIN_TYPE],
+)
+
+elixir_format_test = rule(
+    implementation = _elixir_format_test_impl,
+    test = True,
+    cfg = test_transition,
+    doc = """`mix format --check-formatted` as a test.
+
+    elixir_format_test(
+        name = "format",
+        srcs = glob(["*.exs", "config/**", "lib/**", "test/**"]),   # *.exs has .formatter.exs
+        import_deps = ["@shop_deps//:ecto.files", "@shop_deps//:phoenix.files"],
+        plugins = ["@shop_deps//:phoenix_live_view"],   # Phoenix.LiveView.HTMLFormatter
+        mix_exs = "mix.exs",
+    )
+
+`srcs` must include every .formatter.exs (root and subdirectories) and the
+files its :inputs cover; files the inputs cover but srcs omit are not checked.
+`config`/`hub` only steer which configuration the plugin apps compile in
+(set them as on the app's test, to reuse that graph).""",
+    attrs = {
+        "srcs": attr.label_list(allow_files = True, doc = ".formatter.exs files and the sources they cover."),
+        "import_deps": attr.label_list(allow_files = True, doc = "`@hub//:<pkg>.files` of each :import_deps package."),
+        "plugins": attr.label_list(providers = [ErlangAppInfo], doc = "Apps providing :plugins modules."),
+        "mix_exs": attr.label(allow_single_file = ["mix.exs"]),
+        "project_dir": attr.string(doc = "Defaults to this package."),
+        "config": attr.label(providers = [ElixirConfigInfo]),
+        "hub": attr.string(),
+        "_kind": attr.string(default = "elixir_format_test"),
+    },
+    toolchains = [BEAM_TOOLCHAIN_TYPE],
+)
+
+mix_lock_test = rule(
+    implementation = _mix_lock_test_impl,
+    test = True,
+    doc = """`mix deps.unlock --unused` as a check: fails if mix.lock holds entries
+nothing reaches (see RulesElixir.Lock for Mix's exact definition).
+
+    mix_lock_test(
+        name = "lock",
+        lock = "mix.lock",
+        mix_exs = "mix.exs",
+        graph = "@shop_deps//:graph",              # the lock's resolved dependency graph
+        path_deps = ["//packages/bus:mix.exs"],
+    )""",
+    attrs = {
+        "lock": attr.label(allow_single_file = True, mandatory = True),
+        "mix_exs": attr.label(allow_single_file = ["mix.exs"], mandatory = True),
+        "graph": attr.label(allow_files = True, mandatory = True, doc = "The hub's `:graph` (rules_elixir.json per package)."),
+        "path_deps": attr.label_list(allow_files = ["mix.exs"], doc = "mix.exs of every path dependency."),
+        "_kind": attr.string(default = "mix_lock_test"),
+    },
+    toolchains = [BEAM_TOOLCHAIN_TYPE],
+)

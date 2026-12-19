@@ -1,0 +1,39 @@
+# lint     buildifier over every Starlark file
+# driver   the driver behind every action and test, exercised without Bazel
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: buildifier
+      - run: git ls-files -z '*.bzl' '*.bazel' | xargs -0 buildifier -mode=check
+
+  driver:
+    name: driver
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The versions in mise.toml and the examples' elixir.toolchain(...).
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "29.1.2"
+          elixir-version: "1.20.1"
+          version-type: strict
+      - run: tests/driver/run.sh

@@ -1,0 +1,7 @@
+defmodule BrokenTest do
+  use ExUnit.Case
+
+  test "never compiles" do
+    assert undefined_function_call_here()
+  end
+end

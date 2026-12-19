@@ -1,0 +1,21 @@
+load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# One toolchain type covers the BEAM: an OTP installation paired with the
+# Elixir build compiled for that OTP major. They are never selected apart —
+# an Elixir is only valid on the OTP it was built for.
+toolchain_type(name = "toolchain_type")
+
+# The OTP a release *runs on*: resolved against the target platform (the BEAM
+# toolchain above is resolved against the exec platform). elixir_release copies
+# ERTS and OTP's own applications (crypto's NIF, ...) from it, so an arm64
+# release built on an amd64 host carries arm64 ERTS.
+toolchain_type(name = "runtime_toolchain_type")
+
+exports_files(glob(["*.bzl"]))
+
+bzl_library(
+    name = "defs",
+    srcs = glob(["*.bzl"]) + ["//elixir/private:bzl"],
+)

@@ -1,0 +1,56 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+load("//elixir/private:config.bzl", "elixir_config")
+
+package(default_visibility = ["//visibility:public"])
+
+# The Mix environment every BEAM action compiles for. Mirrors MIX_ENV: tests
+# transition to "test", releases to "prod", `bazel run` dev targets to "dev".
+string_flag(
+    name = "env",
+    build_setting_default = "prod",
+    values = [
+        "dev",
+        "test",
+        "prod",
+    ],
+)
+
+# The compile-time application config in effect. Mix compiles every dep inside
+# the *root* project's config (config :phoenix, :json_library, ... is read at
+# compile time by the dep). An application target with `config = ...` sets this
+# flag through an incoming transition, so its whole dependency graph is
+# compiled against that config — one configuration per root app, exactly like
+# one _build per Mix project. Unset, deps compile against no config.
+label_flag(
+    name = "config",
+    build_setting_default = ":no_config",
+)
+
+elixir_config(name = "no_config")
+
+# The dependency hub (mix.lock) in effect. Mix resolves a *path* dependency's
+# Hex deps against the root project's lock, not the path dep's own: inside
+# apps/shop, packages/bus gets the shop's phoenix_pubsub. Shared
+# first-party libraries depend on @elixir_deps//:<pkg>, an alias that selects
+# on this flag; a root (elixir_app/elixir_test/elixir_release with `hub = ...`)
+# sets it through its transition. Unset, @elixir_deps picks the first hub (by
+# name) that has the package, so a library still builds on its own.
+string_flag(
+    name = "hub",
+    build_setting_default = "",
+)
+
+config_setting(
+    name = "dev",
+    flag_values = {":env": "dev"},
+)
+
+config_setting(
+    name = "test",
+    flag_values = {":env": "test"},
+)
+
+config_setting(
+    name = "prod",
+    flag_values = {":env": "prod"},
+)

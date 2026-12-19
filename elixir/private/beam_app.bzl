@@ -1,0 +1,262 @@
+"""erlang_app / elixir_app — compile one OTP application.
+
+One action per application: the driver VM compiles yecc/leex, Erlang and
+Elixir sources and writes the .app file, producing a lib dir tree artifact
+(<app>/{ebin,priv,include}). Compiling per *application* rather than per module
+is deliberate: Elixir's compiler resolves macros, structs and protocols across
+the modules of an app in one pass (Kernel.ParallelCompiler), and splitting it
+would mean re-expanding the same macros in every action.
+"""
+
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
+load(":providers.bzl", "ElixirConfigInfo", "ErlangAppInfo")
+load(":toolchain.bzl", "BEAM_TOOLCHAIN_TYPE", "beam_base_args", "beam_inputs")
+
+CONFIG_FLAG = str(Label("//elixir/settings:config"))
+ENV_FLAG = str(Label("//elixir/settings:env"))
+HUB_FLAG = str(Label("//elixir/settings:hub"))
+
+ROOT_FLAGS = [CONFIG_FLAG, ENV_FLAG, HUB_FLAG]
+
+def root_settings(settings, attr, env = None):
+    """The flags a root target (app with config/hub, test, release) sets."""
+    return {
+        CONFIG_FLAG: attr.config if getattr(attr, "config", None) else settings[CONFIG_FLAG],
+        ENV_FLAG: env if env else settings[ENV_FLAG],
+        HUB_FLAG: attr.hub if getattr(attr, "hub", "") else settings[HUB_FLAG],
+    }
+
+def _app_transition_impl(settings, attr):
+    return root_settings(settings, attr)
+
+# An app with `config = ...` / `hub = ...` is a *root*: its whole dependency
+# graph compiles against that config and resolves shared libraries' Hex deps
+# from that hub (see //elixir/settings).
+app_transition = transition(
+    implementation = _app_transition_impl,
+    inputs = ROOT_FLAGS,
+    outputs = ROOT_FLAGS,
+)
+
+def package_dir(label):
+    """The execroot-relative directory of a label's package."""
+    parts = [p for p in [label.workspace_root, label.package] if p]
+    return "/".join(parts) if parts else "."
+
+def package_short_dir(label):
+    """The runfiles-relative directory of a label's package."""
+    root = label.workspace_root
+    if root.startswith("external/"):
+        root = "../" + root[len("external/"):]
+    parts = [p for p in [root, label.package] if p]
+    return "/".join(parts) if parts else "."
+
+def _relative_to(f, label, subdir):
+    """Path of `f` relative to `<package>/<subdir>/`, or None if outside it."""
+    base = package_short_dir(label)
+    short = f.short_path
+    prefix = (base + "/" if base != "." else "") + subdir + "/"
+    if short.startswith(prefix):
+        return short[len(prefix):]
+    return None
+
+def _priv_pairs(ctx):
+    pairs = []
+    for f in ctx.files.priv:
+        rel = _relative_to(f, ctx.label, ctx.attr.priv_prefix)
+        if rel == None:
+            fail("{}: priv file {} is not under {}/".format(ctx.label, f.short_path, ctx.attr.priv_prefix))
+        pairs.append([f.path, rel])
+    for target, dest in ctx.attr.extra_priv.items():
+        files = target.files.to_list()
+
+        # A dest of "." or ending in "/" names a directory; otherwise a single
+        # file is renamed to `dest`.
+        as_dir = dest == "." or dest.endswith("/") or len(files) != 1 or files[0].is_directory
+        for f in files:
+            pairs.append([f.path, (dest.rstrip("/") + "/" + f.basename) if as_dir else dest])
+    return pairs
+
+def _include_pairs(ctx):
+    pairs = []
+    for f in ctx.files.include_files:
+        rel = _relative_to(f, ctx.label, "include")
+        pairs.append([f.path, rel if rel != None else f.basename])
+    return pairs
+
+def _beam_app_impl(ctx):
+    tc = ctx.toolchains[BEAM_TOOLCHAIN_TYPE]
+    app = ctx.attr.app_name or ctx.label.name
+    env = ctx.attr._env[BuildSettingInfo].value
+    config = ctx.attr._config[ElixirConfigInfo]
+
+    lib_dir = ctx.actions.declare_directory("{}.beam/{}".format(ctx.label.name, app))
+
+    deps = [d[ErlangAppInfo] for d in ctx.attr.deps]
+    build_deps = [d[ErlangAppInfo] for d in ctx.attr.build_deps]
+    compile_closure = depset(transitive = [d.transitive_lib_dirs for d in deps + build_deps])
+
+    project_dir = package_dir(ctx.label)
+    spec = {
+        "app": app,
+        "version": ctx.attr.version,
+        "language": ctx.attr.language,
+        "project_dir": project_dir,
+        "out": lib_dir.path,
+        "code_paths": [d.path + "/ebin" for d in compile_closure.to_list()],
+        "elixir_srcs": [f.path for f in ctx.files.srcs],
+        "erlang_srcs": [f.path for f in ctx.files.erlang_srcs],
+        "leex_srcs": [f.path for f in ctx.files.leex_srcs],
+        "yecc_srcs": [f.path for f in ctx.files.yecc_srcs],
+        "include_dirs": [project_dir + "/" + d for d in ctx.attr.include_dirs],
+        "app_src": ctx.file.app_src.path if ctx.file.app_src else None,
+        "mix_exs": ctx.file.mix_exs.path if ctx.file.mix_exs else None,
+        "mix_env": env,
+        "erlc_opts_etf": ctx.attr.erlc_opts_etf,
+        "elixirc_opts_etf": ctx.attr.elixirc_opts_etf,
+        "app_spec_etf": ctx.attr.app_spec_etf,
+        "mod": ctx.attr.mod,
+        "extra_applications": ctx.attr.extra_applications,
+        "included_applications": ctx.attr.included_applications,
+        "deps_apps": [d.app_name for d in deps],
+        "build_deps_apps": [d.app_name for d in build_deps],
+        "strict_deps": ctx.attr.strict_deps,
+        "optional_deps_apps": ctx.attr.optional_apps,
+        "priv": _priv_pairs(ctx),
+        "include_files": _include_pairs(ctx),
+        "config": {"entry": config.entry.path, "env": env} if config.entry else None,
+        "warnings_as_errors": ctx.attr.warnings_as_errors,
+        "env_vars": ctx.attr.compile_env,
+        "mix_compilers": ctx.attr.mix_compilers,
+    }
+
+    outputs = [lib_dir]
+    build_path = None
+    if ctx.attr.capture_build_path:
+        # Compile-time code that writes under Mix.Project.build_path() (e.g.
+        # LiveView's colocated hooks → <build>/phoenix-colocated/<app>) gets a
+        # declared output directory instead of a sandbox-discarded _build.
+        build_path = ctx.actions.declare_directory(ctx.label.name + ".build")
+        spec["build_path"] = build_path.path
+        outputs.append(build_path)
+
+    spec_file = ctx.actions.declare_file(ctx.label.name + ".compile.json")
+    ctx.actions.write(spec_file, json.encode(spec))
+
+    args = ctx.actions.args()
+    args.add_all(beam_base_args(tc))
+    args.add_all(["-s", "elixir", "start_cli", "-extra", tc.driver_run.path, "compile", spec_file.path])
+
+    direct_inputs = (
+        ctx.files.srcs + ctx.files.erlang_srcs + ctx.files.leex_srcs + ctx.files.yecc_srcs +
+        ctx.files.hdrs + ctx.files.data + ctx.files.priv + ctx.files.include_files + [spec_file] +
+        [f for t in ctx.attr.extra_priv for f in t.files.to_list()] +
+        ([ctx.file.app_src] if ctx.file.app_src else []) +
+        ([ctx.file.mix_exs] if ctx.file.mix_exs else [])
+    )
+
+    ctx.actions.run(
+        executable = tc.erl,
+        arguments = [args],
+        inputs = depset(direct_inputs, transitive = [compile_closure, config.files, beam_inputs(tc)]),
+        outputs = outputs,
+        env = tc.env | ctx.attr.compile_env,
+        mnemonic = "ElixirCompile" if ctx.attr.language == "elixir" else "ErlangCompile",
+        progress_message = "Compiling %{label} (" + env + ")",
+    )
+
+    info = ErlangAppInfo(
+        app_name = app,
+        version = ctx.attr.version,
+        lib_dir = lib_dir,
+        transitive_lib_dirs = depset([lib_dir], transitive = [compile_closure]),
+        runtime_apps = depset(
+            [struct(app_name = app, version = ctx.attr.version, lib_dir = lib_dir)],
+            transitive = [d.runtime_apps for d in deps],
+        ),
+    )
+    groups = {"lib_dir": depset([lib_dir])}
+    if build_path:
+        groups["build_path"] = depset([build_path])
+    return [
+        DefaultInfo(files = depset([lib_dir])),
+        OutputGroupInfo(**groups),
+        info,
+        # `bazel coverage`: the sources --instrumentation_filter may select
+        # (elixir_test cover-compiles the matching modules at run time).
+        coverage_common.instrumented_files_info(
+            ctx,
+            source_attributes = ["srcs", "erlang_srcs"],
+            dependency_attributes = ["deps", "build_deps"],
+            extensions = ["ex", "erl"],
+        ),
+    ]
+
+_COMMON_ATTRS = {
+    "app_name": attr.string(doc = "OTP application name (defaults to the target name)."),
+    "version": attr.string(default = "0.0.0"),
+    "srcs": attr.label_list(allow_files = [".ex"], doc = "Elixir sources (lib/**/*.ex)."),
+    "erlang_srcs": attr.label_list(allow_files = [".erl"], doc = "Erlang sources (src/**/*.erl)."),
+    "leex_srcs": attr.label_list(allow_files = [".xrl"]),
+    "yecc_srcs": attr.label_list(allow_files = [".yrl"]),
+    "hdrs": attr.label_list(allow_files = [".hrl"], doc = "Headers needed to compile (include/, src/)."),
+    "include_dirs": attr.string_list(default = ["include"], doc = "-I dirs, relative to the package."),
+    "include_files": attr.label_list(allow_files = True, doc = "Shipped in <lib>/include for dependents' include_lib."),
+    "app_src": attr.label(allow_single_file = [".app.src", ".app"], doc = "rebar3-style src/<app>.app.src."),
+    "mix_exs": attr.label(allow_single_file = ["mix.exs"], doc = "Pushed as the Mix project during compilation."),
+    "data": attr.label_list(allow_files = True, doc = "Files read at compile time (README.md, VERSION, priv/gettext, ...)."),
+    "priv": attr.label_list(allow_files = True, doc = "Files under <package>/priv, shipped in <lib>/priv."),
+    "priv_prefix": attr.string(default = "priv"),
+    "extra_priv": attr.label_keyed_string_dict(
+        allow_files = True,
+        doc = "Generated priv content (NIF .so, digested assets): label → path under priv/.",
+    ),
+    "deps": attr.label_list(providers = [ErlangAppInfo], doc = "Runtime dependencies (listed in the .app)."),
+    "build_deps": attr.label_list(
+        providers = [ErlangAppInfo],
+        doc = "Compile-time only dependencies (Mix `runtime: false`): on the code path, not in the .app or a release.",
+    ),
+    "optional_apps": attr.string_list(doc = "Names of deps that are optional (listed under optional_applications)."),
+    "app_spec_etf": attr.string(doc = "base64 ETF of the mix.exs application/0 keyword list."),
+    "erlc_opts_etf": attr.string(doc = "base64 ETF of the erlc options (rebar.config erl_opts / mix erlc_options)."),
+    "elixirc_opts_etf": attr.string(doc = "base64 ETF of mix.exs elixirc_options."),
+    "mod": attr.string(doc = "Application callback module (Mix `mod:`)."),
+    "extra_applications": attr.string_list(doc = "Mix `extra_applications:` (OTP apps like logger, crypto)."),
+    "included_applications": attr.string_list(),
+    "config": attr.label(
+        providers = [ElixirConfigInfo],
+        doc = "Compile-time config. Makes this app a root: its whole graph compiles against it.",
+    ),
+    "hub": attr.string(doc = "The mix.lock hub shared libraries (@elixir_deps) resolve against. Makes this app a root."),
+    "warnings_as_errors": attr.bool(default = False),
+    "strict_deps": attr.bool(
+        default = True,
+        doc = "Fail the compile when deps/build_deps disagree with mix_exs's deps for the current env " +
+              "(see RulesElixir.DepsCheck). Generated Hex BUILD files set False.",
+    ),
+    "compile_env": attr.string_dict(doc = "Environment variables for the compile action."),
+    "mix_compilers": attr.string_list(
+        doc = "Custom Mix compilers to run around compile.elixir (e.g. phoenix_live_view), " +
+              "via Mix's own compiler protocol. Implies nothing about NIFs.",
+    ),
+    "capture_build_path": attr.bool(
+        default = False,
+        doc = "Declare Mix.Project.build_path() as an output (output group `build_path`).",
+    ),
+    "_config": attr.label(default = "//elixir/settings:config", providers = [ElixirConfigInfo]),
+    "_env": attr.label(default = "//elixir/settings:env"),
+}
+
+def _make(language):
+    return rule(
+        implementation = _beam_app_impl,
+        attrs = _COMMON_ATTRS | {
+            "language": attr.string(default = language, values = ["elixir", "erlang"]),
+        },
+        cfg = app_transition,
+        toolchains = [BEAM_TOOLCHAIN_TYPE],
+        provides = [ErlangAppInfo],
+    )
+
+elixir_app = _make("elixir")
+erlang_app = _make("erlang")
