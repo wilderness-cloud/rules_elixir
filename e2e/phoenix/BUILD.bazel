@@ -1,0 +1,187 @@
+# The stock Phoenix app, as Bazel builds it. Mix still works for development
+# (`mix phx.server`, `iex -S mix`); this is what CI tests and releases.
+#
+#   bazel test //...        mix test, mix format --check-formatted, mix deps.unlock --check-unused
+#   bazel build //:release  MIX_ENV=prod mix assets.deploy && mix release
+#   bazel run //:iex        iex -S mix
+
+load(
+    "@rules_elixir//elixir:defs.bzl",
+    "elixir_app",
+    "elixir_config",
+    "elixir_format_test",
+    "elixir_iex",
+    "elixir_release",
+    "elixir_test",
+    "mix_lock_test",
+)
+load("@rules_elixir//phoenix:defs.bzl", "phoenix_assets", "phoenix_digest")
+load("@shop_deps//:mix.bzl", "mix_build_deps", "mix_deps")
+
+exports_files(["mix.lock"])
+
+elixir_config(
+    name = "config",
+    srcs = glob(
+        ["config/*.exs"],
+        exclude = ["config/runtime.exs"],
+    ),
+    entry = "config/config.exs",
+    runtime = "config/runtime.exs",
+)
+
+elixir_app(
+    name = "shop",
+    # mix.exs: elixirc_paths(:test) adds test/support.
+    srcs = glob(["lib/**/*.ex"]) + select({
+        "@rules_elixir//elixir/settings:test": glob(["test/support/**/*.ex"]),
+        "//conditions:default": [],
+    }),
+    build_deps = mix_build_deps(),
+    # The phoenix_live_view compiler writes colocated hooks and CSS under
+    # Mix.Project.build_path(); :assets bundles them from this output group.
+    capture_build_path = True,
+    config = ":config",
+    # Read at compile time: embed_templates, @external_resource.
+    data = glob(
+        ["lib/**"],
+        exclude = ["lib/**/*.ex"],
+    ),
+    extra_applications = [
+        "logger",
+        "runtime_tools",
+    ],
+    mix_compilers = ["phoenix_live_view"],
+    mix_exs = "mix.exs",
+    mod = "Shop.Application",
+    # Tracked static files ship as they are; the bundles come from :static.
+    priv = glob(
+        ["priv/**"],
+        exclude = [
+            "priv/static/assets/**",
+            "priv/static/cache_manifest.json",
+        ],
+    ),
+    version = "0.1.0",
+    # `mix precommit` compiles with --warnings-as-errors in MIX_ENV=test.
+    warnings_as_errors = select({
+        "@rules_elixir//elixir/settings:test": True,
+        "//conditions:default": False,
+    }),
+    deps = mix_deps(),
+)
+
+# ── mix precommit ────────────────────────────────────────────────────────────
+# mix test, including the alias's ecto.create and ecto.migrate.
+elixir_test(
+    name = "test",
+    size = "medium",
+    srcs = glob(["test/**/*_test.exs"]),
+    app = ":shop",
+    config = ":config",
+    ecto_repos = ["Shop.Repo"],
+    mix_exs = "mix.exs",
+    test_helper = "test/test_helper.exs",
+)
+
+# mix format --check-formatted: .formatter.exs's import_deps from the Hex
+# packages, the HEEx formatter plugin from the Bazel-built phoenix_live_view.
+elixir_format_test(
+    name = "format",
+    size = "small",
+    # The .formatter.exs files by name: Bazel's glob skips dotfiles unless
+    # the pattern starts with "." too.
+    srcs = glob([
+        ".formatter.exs",
+        "priv/*/migrations/.formatter.exs",
+        "*.exs",
+        "config/**",
+        "lib/**",
+        "test/**",
+        "priv/*/seeds.exs",
+        "priv/*/migrations/**",
+    ]),
+    config = ":config",
+    import_deps = [
+        "@shop_deps//:ecto.files",
+        "@shop_deps//:ecto_sql.files",
+        "@shop_deps//:phoenix.files",
+    ],
+    mix_exs = "mix.exs",
+    plugins = ["@shop_deps//:phoenix_live_view"],
+)
+
+# mix deps.unlock --check-unused
+mix_lock_test(
+    name = "lock",
+    size = "small",
+    graph = "@shop_deps//:graph",
+    lock = "mix.lock",
+    mix_exs = "mix.exs",
+)
+
+elixir_iex(
+    name = "iex",
+    app = ":shop",
+    config = ":config",
+    mix_exs = "mix.exs",
+)
+
+# ── mix assets.deploy ────────────────────────────────────────────────────────
+# config/config.exs's :esbuild and :tailwind `shop` profiles, with --minify.
+phoenix_assets(
+    name = "assets",
+    srcs = glob([
+        "assets/**",
+        "lib/**",
+    ]),
+    build_path = ":shop",
+    esbuild = "@multitool//tools/esbuild",
+    esbuild_args = [
+        "js/app.js",
+        "--bundle",
+        "--target=es2022",
+        "--outdir={out}/js",
+        "--external:/fonts/*",
+        "--external:/images/*",
+        "--alias:@=.",
+        "--minify",
+    ],
+    # What NODE_PATH=deps resolves for the bundlers.
+    node_deps = {
+        "@shop_deps//:daisyui.files": "daisyui",
+        "@shop_deps//:heroicons.files": "heroicons",
+        "@shop_deps//:phoenix.files": "phoenix",
+        "@shop_deps//:phoenix_html.files": "phoenix_html",
+        "@shop_deps//:phoenix_live_view.files": "phoenix_live_view",
+    },
+    tailwind = "@multitool//tools/tailwindcss",
+    tailwind_args = [
+        "--input=assets/css/app.css",
+        "--output={out}/css/app.css",
+        "--minify",
+    ],
+)
+
+# mix phx.digest
+phoenix_digest(
+    name = "static",
+    srcs = glob(
+        ["priv/static/**"],
+        exclude = [
+            "priv/static/assets/**",
+            "priv/static/cache_manifest.json",
+        ],
+    ),
+    assets = [":assets"],
+    phoenix = "@shop_deps//:phoenix",
+)
+
+# ── mix release ──────────────────────────────────────────────────────────────
+elixir_release(
+    name = "release",
+    app = ":shop",
+    app_priv = {":static": "static"},
+    config = ":config",
+    mix_exs = "mix.exs",
+)

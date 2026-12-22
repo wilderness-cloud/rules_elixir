@@ -1,0 +1,47 @@
+"""Examples: a package per feature of rules_elixir. See README.md."""
+
+bazel_dep(name = "rules_elixir")
+local_path_override(
+    module_name = "rules_elixir",
+    path = "..",
+)
+
+bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_shell", version = "0.6.1")
+
+elixir = use_extension("@rules_elixir//elixir:extensions.bzl", "elixir")
+elixir.toolchain(
+    elixir_sha256 = "6f8aa7149d1ff24d048c5bcfc8c4e37e463faef7e8ae8f5ea105c95f7d4f3c9a",
+    elixir_version = "1.20.1",
+    otp_sha256 = {
+        "linux_amd64": "2cfca446976fc61962585a1c77e5d11ddb6f5fed83e84668a2c4acfaad60d22e",
+        "linux_arm64": "5d344f2ef455cfa15ad3112ce3aaecc8fa0d97532b2f106df46bc1701bc02c27",
+        "macos_amd64": "bac2e78f48c30ecfdbe2b2ea219856f0225530f978b344ef8bbd6a8f7e5f58c0",
+        "macos_arm64": "579af3bb043e0692503f7f24c6e65b620bdf1802a13567a7247d1d18f1ec5470",
+    },
+    otp_version = "29.1.2",
+)
+
+# One hub per mix.lock. mix_exs makes @<hub>//:mix.bzl, the deps it declares.
+elixir.lock(
+    name = "inventory_deps",
+    lockfile = "//hex_deps:mix.lock",
+    mix_exs = "//hex_deps:mix.exs",
+)
+elixir.lock(
+    name = "storefront_deps",
+    lockfile = "//path_deps/storefront:mix.lock",
+    mix_exs = "//path_deps/storefront:mix.exs",
+)
+
+# elixir_deps: lock-agnostic labels for shared libraries (path_deps/catalog).
+use_repo(
+    elixir,
+    "elixir_deps",
+    "elixir_toolchains",
+    "inventory_deps",
+    "storefront_deps",
+)
+
+register_toolchains("@elixir_toolchains//:all")

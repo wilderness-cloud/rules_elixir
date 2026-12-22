@@ -23,7 +23,7 @@ half of the conventional `test` alias), and results are reported as JUnit XML.
 --instrumentation_filter selects are cover-compiled from their debug info
 before the app starts, mix.exs `test_coverage: [ignore_modules: ...]` is
 honoured, and line counts are written as LCOV for Bazel's merger (one
-combined report with --combined_report=lcov).
+combined LCOV report, Bazel's default since 9.0).
 
     elixir_run_test(
         name = "boundaries",
@@ -169,6 +169,9 @@ def _beam_test(ctx, command, lib_dirs, spec, interactive = False):
         "consolidated": consolidated.short_path,
         "code_paths": [d.short_path + "/ebin" for d in lib_dirs.to_list()],
         "config": {"entry": config.entry.short_path, "env": env} if config.entry else None,
+        # `mix test`, `mix run` and `iex -S mix` all load config/runtime.exs
+        # (mix app.config) after the compile-time config.
+        "runtime_config": config.runtime.short_path if config.runtime else None,
         "mix_exs": ctx.file.mix_exs.short_path if ctx.file.mix_exs else None,
         "env_vars": ctx.attr.env,
     }
@@ -217,17 +220,17 @@ def _elixir_run_test_impl(ctx):
     return [default]
 
 def _elixir_iex_impl(ctx):
-    config = ctx.attr._config[ElixirConfigInfo]
     default = _beam_test(ctx, "iex", _closure(ctx), {
         "start": ctx.attr.start,
-        # `iex -S mix` loads config/runtime.exs too.
-        "runtime_config": config.runtime.short_path if config.runtime else None,
     }, interactive = True)
     return [default]
 
 def _elixir_format_test_impl(ctx):
     tc = ctx.toolchains[BEAM_TOOLCHAIN_TYPE]
-    plugins = depset(transitive = [p[ErlangAppInfo].transitive_lib_dirs for p in ctx.attr.plugins])
+
+    # The code path: the plugins and, as `mix format` loads every dep before
+    # it runs plugins (loadpaths), the deps they call into.
+    lib_dirs = depset(transitive = [a[ErlangAppInfo].transitive_lib_dirs for a in ctx.attr.plugins + ctx.attr.deps])
 
     # import_deps: each label is a Hex package's files (`@hub//:<pkg>.files`);
     # its repo root holds the package's .formatter.exs.
@@ -236,21 +239,28 @@ def _elixir_format_test_impl(ctx):
         files = target.files.to_list()
         if not files:
             fail("{}: import_deps entry {} has no files".format(ctx.label, target.label))
-        root = files[0].owner.workspace_root
+        root = files[0].owner.repo_root
         name = root.rpartition("__")[2] if "__" in root else target.label.name.removesuffix(".files")
         deps_paths[name] = runfiles_path(root)
+
+    # Mix loads the project's config before every task, `mix format` included
+    # (MIX_ENV=dev), and plugins read it: Spark.Formatter's section order and
+    # remove_parens? live under `config :spark, :formatter`.
+    config = ctx.attr.config[ElixirConfigInfo] if ctx.attr.config else None
 
     spec_file = ctx.actions.declare_file(ctx.label.name + ".format.json")
     ctx.actions.write(spec_file, json.encode({
         "project_dir": ctx.attr.project_dir or package_short_dir(ctx.label),
         "mix_exs": ctx.file.mix_exs.short_path if ctx.file.mix_exs else None,
-        "code_paths": [d.short_path + "/ebin" for d in plugins.to_list()],
+        "code_paths": [d.short_path + "/ebin" for d in lib_dirs.to_list()],
         "deps_paths": deps_paths,
+        "config": {"entry": config.entry.short_path, "env": "dev"} if config and config.entry else None,
     }))
     launcher = _write_launcher(ctx, tc, "format", spec_file)
     runfiles = ctx.runfiles(
         files = ctx.files.srcs + [spec_file] + ([ctx.file.mix_exs] if ctx.file.mix_exs else []),
-        transitive_files = depset(transitive = [plugins, beam_inputs(tc)] + [t.files for t in ctx.attr.import_deps]),
+        transitive_files = depset(transitive = [lib_dirs, beam_inputs(tc)] + [t.files for t in ctx.attr.import_deps] +
+                                               ([config.files] if config else [])),
     )
     return [DefaultInfo(executable = launcher, runfiles = runfiles)]
 
@@ -350,7 +360,7 @@ elixir_format_test = rule(
 
     elixir_format_test(
         name = "format",
-        srcs = glob(["*.exs", "config/**", "lib/**", "test/**"]),   # *.exs has .formatter.exs
+        srcs = [".formatter.exs"] + glob(["*.exs", "config/**", "lib/**", "test/**"]),
         import_deps = ["@shop_deps//:ecto.files", "@shop_deps//:phoenix.files"],
         plugins = ["@shop_deps//:phoenix_live_view"],   # Phoenix.LiveView.HTMLFormatter
         mix_exs = "mix.exs",
@@ -358,12 +368,22 @@ elixir_format_test = rule(
 
 `srcs` must include every .formatter.exs (root and subdirectories) and the
 files its :inputs cover; files the inputs cover but srcs omit are not checked.
-`config`/`hub` only steer which configuration the plugin apps compile in
-(set them as on the app's test, to reuse that graph).""",
+Name the .formatter.exs files explicitly: Bazel's glob only matches a file
+starting with "." when the pattern does too, so `*.exs` and `**` skip them.
+`config` is loaded (for MIX_ENV=dev) before formatting, as Mix loads it before
+any task: plugins such as Spark.Formatter are configured there. `config` and
+`hub` also pick the configuration the plugin apps compile in (set them as on
+the app's test, to reuse that graph).
+
+Before it runs plugins, `mix format` loads every dep. A plugin that calls into
+them needs them in `deps`: Spark.Formatter calls each DSL that
+`config :spark, :formatter` names (Ash.Resource...), so an Ash app sets
+`deps = mix_deps()`.""",
     attrs = {
         "srcs": attr.label_list(allow_files = True, doc = ".formatter.exs files and the sources they cover."),
         "import_deps": attr.label_list(allow_files = True, doc = "`@hub//:<pkg>.files` of each :import_deps package."),
         "plugins": attr.label_list(providers = [ErlangAppInfo], doc = "Apps providing :plugins modules."),
+        "deps": attr.label_list(providers = [ErlangAppInfo], doc = "Apps the plugins call into, loaded as `mix format` loads deps."),
         "mix_exs": attr.label(allow_single_file = ["mix.exs"]),
         "project_dir": attr.string(doc = "Defaults to this package."),
         "config": attr.label(providers = [ElixirConfigInfo]),

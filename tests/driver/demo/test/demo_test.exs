@@ -9,6 +9,10 @@ defmodule DemoTest do
     assert Demo.flag() == :on
   end
 
+  test "config/runtime.exs is loaded, as mix test loads it" do
+    assert Application.fetch_env!(:demo, :region) == "local"
+  end
+
   @tag :slow
   test "excluded by --exclude slow" do
     flunk("should have been excluded")

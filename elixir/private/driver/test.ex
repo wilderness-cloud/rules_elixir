@@ -2,7 +2,8 @@ defmodule RulesElixir.Test do
   @moduledoc """
   Runs ExUnit as a Bazel test — the moral equivalent of `mix test`, minus Mix:
 
-    1. Mix process state (env :test), the app's compile-time config for :test
+    1. Mix process state (env :test), the app's compile-time config for :test,
+       then config/runtime.exs over it
     2. consolidated protocols first on the code path, then every lib dir
     3. load + start the application under test (unless `no_start`)
     4. require test_helper.exs (with ExUnit autorun forced off), then the
@@ -38,8 +39,10 @@ defmodule RulesElixir.Test do
     ebins = add_code_paths(code_paths)
     if consolidated, do: :code.add_patha(String.to_charlist(consolidated))
 
-    start_mix(spec["mix_env"] || "test", rooted(spec["mix_exs"]), nil)
+    env = spec["mix_env"] || "test"
+    start_mix(env, rooted(spec["mix_exs"]), nil)
     load_config(config)
+    load_runtime_config(rooted(spec["runtime_config"]), env)
     load_apps(ebins)
 
     # Before anything runs app code, so every process executes the

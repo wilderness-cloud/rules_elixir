@@ -1,0 +1,23 @@
+# Flags every workspace in this repository shares: the root (the rules and
+# their unit tests), examples/ and each e2e/<name>/. Each one's .bazelrc
+# imports this file.
+
+# A library pins nothing for its users through MODULE.bazel.lock, and the
+# example and e2e workspaces would each need theirs regenerated whenever the
+# rules change. None is committed (.gitignore).
+common --lockfile_mode=off
+
+# build:linux / build:macos sections in the workspaces' own .bazelrc.
+common --enable_platform_specific_config
+
+# Full logs for failing tests.
+test --test_output=errors
+
+# Report every independent error in one run.
+build --keep_going
+
+# ── CI (`--config=ci`, set by .github/workflows/ci.yml) ─────────────────────
+common:ci --color=yes
+common:ci --curses=no
+common:ci --show_progress_rate_limit=10
+common:ci --announce_rc

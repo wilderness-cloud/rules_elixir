@@ -1,0 +1,22 @@
+# An Erlang application laid out for rebar3: src/*.erl, a leex lexer, a yecc
+# parser, a header under include/ and src/calc.app.src. ExUnit tests it, as it
+# can any OTP application.
+
+load("@rules_elixir//elixir:defs.bzl", "elixir_test", "erlang_app")
+
+erlang_app(
+    name = "calc",
+    hdrs = glob(["include/*.hrl"]),
+    app_src = "src/calc.app.src",
+    erlang_srcs = glob(["src/*.erl"]),
+    leex_srcs = glob(["src/*.xrl"]),
+    version = "0.1.0",
+    yecc_srcs = glob(["src/*.yrl"]),
+)
+
+elixir_test(
+    name = "test",
+    size = "small",
+    srcs = ["test/calc_test.exs"],
+    app = ":calc",
+)

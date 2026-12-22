@@ -1,6 +1,6 @@
 ignore_directories([
-    # Workspaces of their own, which use these rules as an outside project would.
+    # Workspaces of their own (MODULE.bazel), which use these rules through
+    # local_path_override, as an outside project would.
+    "e2e",
     "examples",
-    "**/_build",
-    "**/deps",
 ])

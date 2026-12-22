@@ -1,0 +1,71 @@
+"""An Ash app on Postgres (`mix igniter.new helpdesk --install ash,ash_postgres`,
+a Ticket resource from `mix ash.gen.resource`, its migrations from
+`mix ash.codegen`), built and tested by Bazel against a Postgres it starts per
+test. Generated code is unchanged; BUILD files, this file and postgres/ were
+added, with test/helpdesk/support/ticket_test.exs."""
+
+bazel_dep(name = "rules_elixir", version = "0.0.0")
+local_path_override(
+    module_name = "rules_elixir",
+    path = "../..",
+)
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_shell", version = "0.6.1")
+
+elixir = use_extension("@rules_elixir//elixir:extensions.bzl", "elixir")
+elixir.toolchain(
+    elixir_sha256 = "6f8aa7149d1ff24d048c5bcfc8c4e37e463faef7e8ae8f5ea105c95f7d4f3c9a",
+    elixir_version = "1.20.1",
+    otp_sha256 = {
+        "linux_amd64": "2cfca446976fc61962585a1c77e5d11ddb6f5fed83e84668a2c4acfaad60d22e",
+        "linux_arm64": "5d344f2ef455cfa15ad3112ce3aaecc8fa0d97532b2f106df46bc1701bc02c27",
+        "macos_amd64": "bac2e78f48c30ecfdbe2b2ea219856f0225530f978b344ef8bbd6a8f7e5f58c0",
+        "macos_arm64": "579af3bb043e0692503f7f24c6e65b620bdf1802a13567a7247d1d18f1ec5470",
+    },
+    otp_version = "29.1.2",
+)
+elixir.lock(
+    name = "helpdesk_deps",
+    lockfile = "//:mix.lock",
+    mix_exs = "//:mix.exs",
+)
+use_repo(elixir, "elixir_toolchains", "helpdesk_deps")
+
+register_toolchains("@elixir_toolchains//:all")
+
+# Postgres for the tests: relocatable builds from theseus-rs/postgresql-binaries,
+# the version Helpdesk.Repo.min_pg_version/0 names. Only the host's is fetched.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "postgres_linux_amd64",
+    build_file = "//postgres:postgres.BUILD.bazel",
+    sha256 = "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
+    strip_prefix = "postgresql-18.7.0-x86_64-unknown-linux-gnu",
+    url = "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz",
+)
+
+http_archive(
+    name = "postgres_linux_arm64",
+    build_file = "//postgres:postgres.BUILD.bazel",
+    sha256 = "6fcf45163aa044fe58597885b0e27c4b1614c53ad088d4d0ebbbfdf5df510eaf",
+    strip_prefix = "postgresql-18.7.0-aarch64-unknown-linux-gnu",
+    url = "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-aarch64-unknown-linux-gnu.tar.gz",
+)
+
+http_archive(
+    name = "postgres_macos_amd64",
+    build_file = "//postgres:postgres.BUILD.bazel",
+    sha256 = "9cd649259d6bf4af60a235e772c83853df215b63f4c1967c2eed7f9376aefb89",
+    strip_prefix = "postgresql-18.7.0-x86_64-apple-darwin",
+    url = "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-apple-darwin.tar.gz",
+)
+
+http_archive(
+    name = "postgres_macos_arm64",
+    build_file = "//postgres:postgres.BUILD.bazel",
+    sha256 = "86456c0ed99d2466524eaa074db6580cf7d748b91042e252c83eaca9a9d216e7",
+    strip_prefix = "postgresql-18.7.0-aarch64-apple-darwin",
+    url = "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-aarch64-apple-darwin.tar.gz",
+)

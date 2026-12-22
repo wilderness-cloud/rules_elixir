@@ -1,9 +1,14 @@
 # rules_elixir
 
-First-class Elixir and Erlang for Bazel 9, on Linux and macOS 15+ (amd64 and
-arm64). Bazel compiles, tests and releases your apps itself: no action runs a
+First-class Elixir and Erlang for Bazel 9.3 and later, on Linux and macOS 15+
+(amd64 and arm64). Bazel compiles, tests and releases your apps itself: no action runs a
 Mix task. `mix.exs` and `mix.lock` stay the source of truth for dependencies,
 and `iex -S mix` / `mix phx.server` still work for development.
+
+## Quick start
+
+A Mix project with a `mix.lock` needs two Bazel files. These are
+[`e2e/smoke`](e2e/smoke), which CI builds, tests and releases on every change.
 
 ```starlark
 # MODULE.bazel
@@ -23,42 +28,99 @@ elixir.toolchain(
     elixir_version = "1.20.1",
     elixir_sha256 = "…",  # elixir-otp-29.zip
 )
-elixir.lock(name = "app_deps", lockfile = "//apps/app:mix.lock", mix_exs = "//apps/app:mix.exs")
-use_repo(elixir, "app_deps", "elixir_deps", "elixir_toolchains")
+elixir.lock(name = "deps", lockfile = "//:mix.lock", mix_exs = "//:mix.exs")
+use_repo(elixir, "deps", "elixir_toolchains")
 register_toolchains("@elixir_toolchains//:all")
 ```
 
 ```starlark
-# apps/app/BUILD.bazel
-load("@app_deps//:mix.bzl", "mix_build_deps", "mix_deps")
+# BUILD.bazel
+load("@deps//:mix.bzl", "mix_build_deps", "mix_deps")
 load("@rules_elixir//elixir:defs.bzl", "elixir_app", "elixir_config", "elixir_release", "elixir_test")
 
-elixir_config(name = "config", entry = "config/config.exs",
-              srcs = glob(["config/*.exs"], exclude = ["config/runtime.exs"]),
-              runtime = "config/runtime.exs")
-
-elixir_app(
-    name = "app",
-    srcs = glob(["lib/**/*.ex"]) + select({
-        "@rules_elixir//elixir/settings:test": glob(["test/support/**/*.ex"]),
-        "//conditions:default": [],
-    }),
-    config = ":config",
-    mix_exs = "mix.exs",
-    mod = "App.Application",
-    extra_applications = ["logger"],
-    priv = glob(["priv/**"]),
-    build_deps = mix_build_deps(),  # from mix.exs: runtime: false
-    deps = mix_deps(),              # from mix.exs: the rest, per Mix env
+elixir_config(
+    name = "config",
+    srcs = glob(["config/*.exs"], exclude = ["config/runtime.exs"]),
+    entry = "config/config.exs",
+    runtime = "config/runtime.exs",
 )
 
-elixir_test(name = "test", app = ":app", config = ":config",
-            srcs = glob(["test/**/*_test.exs"]), test_helper = "test/test_helper.exs",
-            ecto_repos = ["App.Repo"], services = [":postgres"])
+elixir_app(
+    name = "hello",
+    srcs = glob(["lib/**/*.ex"]),
+    build_deps = mix_build_deps(),  # mix.exs deps with runtime: false
+    config = ":config",
+    extra_applications = ["logger"],
+    mix_exs = "mix.exs",
+    mod = "Hello.Application",
+    version = "0.1.0",
+    deps = mix_deps(),  # the rest, per Mix env
+)
 
-elixir_release(name = "release", app = ":app", config = ":config",
-               mix_exs = "mix.exs", rel = glob(["rel/**"]))
+elixir_test(
+    name = "test",
+    size = "small",
+    srcs = glob(["test/**/*_test.exs"]),
+    app = ":hello",
+    config = ":config",
+    mix_exs = "mix.exs",
+    test_helper = "test/test_helper.exs",
+)
+
+elixir_release(
+    name = "release",
+    app = ":hello",
+    config = ":config",
+    mix_exs = "mix.exs",
+)
 ```
+
+`bazel test //...` runs ExUnit; `bazel run //:release -- start` runs the
+release, as `_build/prod/rel/hello/bin/hello start` would.
+
+If you also run Mix in the same tree, keep its output out of Bazel's view with
+a `REPO.bazel`:
+
+```starlark
+ignore_directories(["_build", "deps"])
+```
+
+## Bazel version
+
+rules_elixir needs **Bazel 9.3.0 or later** (`bazel_compatibility` in
+`MODULE.bazel`). Pin it in `.bazelversion`. This repository pins 9.3.3, and CI
+also tests 9.3.0.
+
+What the rules rely on, by release:
+
+| Since | What it gives an Elixir build |
+|---|---|
+| 9.0 | Strict action environment by default: compiles and tests don't see the host's `PATH` or `LD_LIBRARY_PATH`. |
+| 9.0 | `bazel coverage` writes one combined LCOV report by default (`bazel-out/_coverage/_coverage_report.dat`), with no `--combined_report` flag. |
+| 9.0 | Copying tree artifacts out of the sandbox is up to 80% faster. Every application compiles to one. |
+| 9.2 | A Bazel 9 regression that made tests with large runfiles burn CPU is fixed. A BEAM test's runfiles hold OTP and every dep. |
+| 9.2 | External repos are no longer refetched under the hermetic Linux sandbox. Changing an environment variable no longer reloads them. A Hex hub is one repo per package. |
+| 9.3 | `REPO.bazel`'s `ignore_directories()` ignores plain names like `_build`. Before 9.3, only patterns starting with a wildcard worked. |
+| 9.3 | `Label.repo_root`, which the rules use. `Label.workspace_root` is deprecated and headed behind a flag. |
+| 9.3 | Test targets build for a platform no executor matches. `bazel build --platforms=@rules_elixir//elixir/platforms:linux_arm64_platform //...` cross-builds tests too. They run only where the platform matches. |
+| 9.3.2 | An occasional hang while fetching external repos is fixed. Hex hubs, with one repo per package, make that hang more likely, so prefer 9.3.2 or later. |
+
+## Examples and end-to-end apps
+
+[`examples/`](examples) is one workspace with a package per feature: a
+plain app with doctests, an Erlang app with leex/yecc, Hex deps with a
+format and lock check, config per Mix env and `config/runtime.exs`, a
+release, and path deps.
+
+[`e2e/`](e2e) holds whole projects, each its own workspace, as a user's
+repository would be. The generated code in each is left as its generator
+wrote it.
+
+| Workspace | What it proves |
+|---|---|
+| [`e2e/smoke`](e2e/smoke) | The quick start above, verbatim |
+| [`e2e/phoenix`](e2e/phoenix) | Stock `mix phx.new --database sqlite3` (1.8): tests, format and lock checks, esbuild/Tailwind/daisyUI assets, `phx.digest`, a release that boots and serves them, an arm64 cross-build with the exqlite NIF from zig |
+| [`e2e/ash`](e2e/ash) | `mix igniter.new --install ash,ash_postgres` with a generated resource and migrations, tested against a Postgres that each test run starts on a port of its own (`test_service`) |
 
 ## API
 
@@ -97,6 +159,14 @@ elixir_release(name = "release", app = ":app", config = ":config",
   host OpenSSL. Everything they read is a declared input.
 
 ## Testing the rules
+
+CI runs `bazel test //...` in each workspace: this one (Starlark unit tests
+under [`elixir/test`](elixir/test)), `examples/` and every `e2e/*`. A
+workspace's `test.sh`, if it has one, runs next, for what a test target can't
+check from inside the sandbox: booting a release, coverage reports and
+cross-builds. Linux runs on every change. macOS runs on a branch whose name
+contains `macos`, or on request from the Actions tab. The root and `e2e/smoke`
+also run on the minimum Bazel, 9.3.0.
 
 `tests/driver/run.sh` exercises the driver (the Elixir program behind every
 action and test) without Bazel, in under 30s. It compiles the driver with

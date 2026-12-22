@@ -1,0 +1,40 @@
+# An app with a path dependency on ../catalog. mix_deps() includes it (as
+# //path_deps/catalog:catalog, the target named for the app), and
+# `hub = "storefront_deps"` makes catalog's @elixir_deps resolve against this
+# app's lock, as `mix deps.get` resolved them.
+
+load("@rules_elixir//elixir:defs.bzl", "elixir_app", "elixir_test", "mix_lock_test")
+load("@storefront_deps//:mix.bzl", "mix_build_deps", "mix_deps")
+
+exports_files(["mix.lock"])
+
+elixir_app(
+    name = "storefront",
+    srcs = glob(["lib/**/*.ex"]),
+    build_deps = mix_build_deps(),
+    extra_applications = ["logger"],
+    hub = "storefront_deps",
+    mix_exs = "mix.exs",
+    version = "0.1.0",
+    deps = mix_deps(),
+)
+
+elixir_test(
+    name = "test",
+    size = "small",
+    srcs = glob(["test/**/*_test.exs"]),
+    app = ":storefront",
+    hub = "storefront_deps",
+    mix_exs = "mix.exs",
+    test_helper = "test/test_helper.exs",
+)
+
+# Every entry in mix.lock is needed by this app or a path dep's mix.exs.
+mix_lock_test(
+    name = "lock",
+    size = "small",
+    graph = "@storefront_deps//:graph",
+    lock = "mix.lock",
+    mix_exs = "mix.exs",
+    path_deps = ["//path_deps/catalog:mix.exs"],
+)

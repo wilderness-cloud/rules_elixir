@@ -1,28 +1,4 @@
-# Shared with the examples, which are workspaces of their own: each one's
-# .bazelrc imports this file.
-
-# A library's lockfile pins nothing for its users, and the examples would each
-# need one regenerated on every change here.
-common --lockfile_mode=off
-
-# Full logs for failing tests.
-test --test_output=errors
-
-# Keep the host environment out of actions.
-build --incompatible_strict_action_env
-
-# Report every independent error in one run.
-build --keep_going
-
-# BEAM actions stage the whole OTP tree (~4k files). Reusing sandbox
-# directories makes that a one-time cost.
-build --experimental_reuse_sandbox_directories
-
-# ── CI (`--config=ci`, set by .github/actions/setup-bazel) ──────────────────
-common:ci --color=yes
-common:ci --curses=no
-common:ci --show_progress_rate_limit=10
-common:ci --announce_rc
+import %workspace%/tools/preset.bazelrc
 
 # Personal settings (disk cache, ...). Gitignored.
 try-import %workspace%/user.bazelrc

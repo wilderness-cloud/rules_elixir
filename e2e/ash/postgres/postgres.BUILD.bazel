@@ -1,0 +1,23 @@
+# A relocatable Postgres install (theseus-rs/postgresql-binaries).
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["bin/postgres"])
+
+# What initdb and the server need at runtime: the binaries, their shared
+# libraries and extension modules, and share/ (catalog templates, timezones).
+filegroup(
+    name = "install",
+    srcs = glob(
+        [
+            "bin/**",
+            "lib/**",
+            "share/**",
+        ],
+        exclude = [
+            "lib/*.a",
+            "lib/bitcode/**",
+            "lib/pgxs/**",
+            "lib/python*/**",
+        ],
+    ),
+)

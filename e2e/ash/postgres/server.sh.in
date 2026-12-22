@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# A throwaway Postgres for one test. test_service starts it in a scratch dir
+# of its own with the port it picked ($1), and stops it when the test ends.
+#
+# The cluster lives in that dir. The server listens on 127.0.0.1 only and
+# makes no Unix socket: under the sandbox the socket's path would pass the
+# 107-byte limit. No fsync: the data dies with the test.
+set -euo pipefail
+
+port="${1:?usage: server.sh <port>}"
+bin="$(dirname "${RUNFILES_DIR:-${TEST_SRCDIR:?}}/@POSTGRES@")"
+
+if ! "$bin/initdb" --pgdata="$PWD/data" --username=postgres --auth=trust \
+  --encoding=UTF8 --locale=C --no-sync >initdb.log 2>&1; then
+  cat initdb.log >&2
+  exit 1
+fi
+
+exec "$bin/postgres" -D "$PWD/data" -p "$port" \
+  -c listen_addresses=127.0.0.1 \
+  -c unix_socket_directories= \
+  -c dynamic_shared_memory_type=mmap \
+  -c fsync=off \
+  -c synchronous_commit=off \
+  -c full_page_writes=off

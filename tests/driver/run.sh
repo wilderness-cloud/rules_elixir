@@ -14,7 +14,8 @@
 #   test        ExUnit passes and fails as it should; tag filters; a broken
 #               test file fails; LCOV coverage with ignore_modules honoured
 #   run         elixir_run_test passes, and fails on Mix.raise
-#   format      elixir_format_test passes, and catches an unformatted file
+#   format      elixir_format_test passes, catches an unformatted file, and
+#               loads the project's config first
 #   lock        mix_lock_test passes, and catches an orphaned lock entry
 #   iex         elixir_iex opens a shell on the built app
 #
@@ -80,7 +81,8 @@ sandbox() {
   compile_spec '["esbuild"]' '[]' >"$root/compile_drift.json"
 
   local beam='"mix_env": "test", "consolidated": null, "code_paths": ["'"$out"'/ebin"],
-    "config": {"entry": "apps/demo/config/config.exs", "env": "test"}'
+    "config": {"entry": "apps/demo/config/config.exs", "env": "test"},
+    "runtime_config": "apps/demo/config/runtime.exs"'
   test_spec() { # test_spec <test_files>
     printf '{%s, %s, "test_files": %s, "test_helper": "apps/demo/test/test_helper.exs",
       "no_start": true, "ecto_repos": [], "allow_empty": false,
@@ -89,10 +91,12 @@ sandbox() {
   test_spec '["apps/demo/test/demo_test.exs"]' >"$root/test.json"
   test_spec '["apps/demo/test/demo_test.exs", "apps/demo/test/broken_test.exs"]' >"$root/test_broken.json"
 
-  printf '{%s, %s, "start": false, "expr": "{:ok, mods} = :application.get_key(:demo, :modules); 5 = length(mods); {:ok, toks, _} = :demo_lexer.string(~c\\"1 + 41\\"); {:ok, 42} = :demo_parser.parse(toks)"}' \
+  printf '{%s, %s, "start": false, "expr": "{:ok, mods} = :application.get_key(:demo, :modules); 5 = length(mods); {:ok, toks, _} = :demo_lexer.string(~c\\"1 + 41\\"); {:ok, 42} = :demo_parser.parse(toks); \\"local\\" = Application.fetch_env!(:demo, :region)"}' \
     "$common" "$beam" >"$root/run_ok.json"
   printf '{%s, %s, "start": false, "expr": "Mix.raise(\\"seam crossed\\")"}' "$common" "$beam" >"$root/run_bad.json"
-  printf '{%s, %s, "start": false, "runtime_config": null}' "$common" "$beam" >"$root/iex.json"
+  printf '{%s, %s, "start": false, "expr": "e = Application.fetch_env!(:demo, Demo.Endpoint); :kept = e[:render_errors]; :loopback = e[:http][:ip]; 4000 = e[:http][:port]"}' \
+    "$common" "$beam" >"$root/run_merge.json"
+  printf '{%s, %s, "start": false}' "$common" "$beam" >"$root/iex.json"
 
   printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths": [], "deps_paths": {}}' \
     >"$root/format.json"
@@ -144,6 +148,12 @@ check "leaves nothing beside its output" test "$(ls "$s1/$(dirname "$out")")" = 
 check "output is byte-identical across sandboxes" diff -r "$s1/$out" "$s2/$out"
 # Both sandboxes share $work, so the diff alone wouldn't see it leak.
 check "no execroot path leaks into the beams" fails grep -rqF "$work" "$s1/$out/ebin"
+# Debug info holds struct defaults (Plug.Conn's %Unfetched{}); structs aren't
+# Enumerable, so the scrub must take maps apart without Enum.
+check "path scrub keeps structs intact, nested ones too" \
+  elixir -pa "$work/driver_ebin" -e '
+    dirty = %URI{path: "/s/1/execroot/_main/a.ex", query: %{k: %URI{host: ~c"/s/execroot/_main/b"}}}
+    %URI{path: "a.ex", query: %{k: %URI{host: ~c"b"}}} = RulesElixir.Reproducible.scrub(dirty)'
 check ".app records compile_env reads" grep -qF "compile_env" "$s1/$out/ebin/demo.app"
 check ".app lists runtime deps (jason)" grep -qF "jason" "$s1/$out/ebin/demo.app"
 check ".app leaves build-only deps out (esbuild)" fails grep -qF "esbuild" "$s1/$out/ebin/demo.app"
@@ -216,12 +226,37 @@ check "LCOV honours test_coverage ignore_modules" \
 echo "run"
 check "expression passes with the app loaded" drive "$s1" run run_ok.json
 check "Mix.raise fails it" fails drive "$s1" run run_bad.json
+check "runtime.exs deep-merges into config, as Mix does" drive "$s1" run run_merge.json
 
 # ── format ──────────────────────────────────────────────────────────────────
 echo "format"
 check "formatted project passes" drive "$s1" format format.json
 printf 'defmodule Ugly do\ndef x,do: 1\nend\n' >"$s2/apps/demo/lib/ugly.ex"
 check "an unformatted file fails, naming it" fails_saying "lib/ugly.ex" drive "$s2" format format.json
+# Mix loads config before any task, and formatter plugins read it (Spark's
+# section order). Here .formatter.exs itself reads it: 0 inputs unless loaded.
+s3="$(sandbox 3)"
+printf '[inputs: if(Application.get_env(:demo, :flag) == :on, do: ["lib/**/*.ex"], else: [])]\n' \
+  >"$s3/apps/demo/.formatter.exs"
+printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths": [], "deps_paths": {},
+  "config": {"entry": "apps/demo/config/config.exs", "env": "dev"}}' >"$s3/format_config.json"
+check "loads the project's config first, as mix format does" \
+  says "1 file(s) formatted" drive "$s3" format format_config.json
+rm "$s3/apps/demo/.formatter.exs"
+check "a .formatter.exs missing from srcs fails, saying how to add it" \
+  fails_saying '".formatter.exs" in srcs' drive "$s3" format format_config.json
+# Spark.Formatter calls each DSL its config names. One the test can't load
+# fails here, named, instead of Spark running `mix compile` (a Hex prompt).
+printf 'defmodule Spark.Formatter do\nend\n' >"$work/spark_formatter.ex"
+mkdir -p "$s3/spark/ebin"
+elixirc -o "$s3/spark/ebin" "$work/spark_formatter.ex" >/dev/null
+printf 'import Config\nconfig :spark, formatter: [remove_parens?: true, "Missing.Dsl": []]\n' \
+  >"$s3/apps/demo/config/spark.exs"
+printf '[inputs: []]\n' >"$s3/apps/demo/.formatter.exs"
+printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths": ["spark/ebin"], "deps_paths": {},
+  "config": {"entry": "apps/demo/config/spark.exs", "env": "dev"}}' >"$s3/format_spark.json"
+check "a Spark DSL the test can't load fails, naming it" \
+  fails_saying "Missing.Dsl, which this test can't load" drive "$s3" format format_spark.json
 
 # ── lock ────────────────────────────────────────────────────────────────────
 echo "lock"

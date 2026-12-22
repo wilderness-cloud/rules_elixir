@@ -1,0 +1,21 @@
+# Examples
+
+One Bazel workspace, a package per feature. Each package is also an ordinary
+Mix project, so `mix test` works in it too.
+
+```sh
+cd examples
+bazel test //...
+```
+
+| Package | Shows |
+|---|---|
+| [`simple`](simple/BUILD.bazel) | `elixir_app`, `elixir_test` (with doctests), `elixir_format_test`, `elixir_iex` |
+| [`erlang`](erlang/BUILD.bazel) | `erlang_app` for a rebar3 layout: leex, yecc, `include/`, `.app.src` |
+| [`hex_deps`](hex_deps/BUILD.bazel) | Hex packages from `mix.lock` via `mix_deps()`, a rebar3 package, an optional dependency, a test-only dependency, `import_deps`, `mix_lock_test` |
+| [`config`](config/BUILD.bazel) | `elixir_config`: compile-time config per Mix env, `config/runtime.exs`, `elixir_run_test` in `prod` |
+| [`release`](release/BUILD.bazel) | `elixir_release` with `rel/` templates, booted by a shell test through `bin/clock` |
+| [`path_deps`](path_deps/storefront/BUILD.bazel) | a shared library used as a path dependency, resolved against the app's lock (`hub`, `@elixir_deps`) |
+
+Whole applications (a stock Phoenix app, an Ash app on Postgres) are in
+[`../e2e`](../e2e).

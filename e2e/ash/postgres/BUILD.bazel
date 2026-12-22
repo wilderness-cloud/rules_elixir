@@ -1,0 +1,47 @@
+# `server`: the binary //:postgres (a test_service) runs. See server.sh.in.
+
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+exports_files(["postgres.BUILD.bazel"])
+
+_PLATFORMS = [
+    "linux_amd64",
+    "linux_arm64",
+    "macos_amd64",
+    "macos_arm64",
+]
+
+alias(
+    name = "postgres",
+    actual = select({
+        "@rules_elixir//elixir/platforms:" + p: "@postgres_{}//:bin/postgres".format(p)
+        for p in _PLATFORMS
+    }),
+)
+
+alias(
+    name = "install",
+    actual = select({
+        "@rules_elixir//elixir/platforms:" + p: "@postgres_{}//:install".format(p)
+        for p in _PLATFORMS
+    }),
+)
+
+# The install's path in the runfiles tree, which depends on the repository's
+# canonical name, written into the script.
+genrule(
+    name = "server_sh",
+    srcs = [
+        "server.sh.in",
+        ":postgres",
+    ],
+    outs = ["server.sh"],
+    cmd = "sed -e 's|@POSTGRES@|$(rlocationpath :postgres)|' $(execpath server.sh.in) >$@",
+)
+
+sh_binary(
+    name = "server",
+    srcs = [":server_sh"],
+    data = [":install"],
+    visibility = ["//visibility:public"],
+)
