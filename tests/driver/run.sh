@@ -318,11 +318,30 @@ check "cc_precompiler: precompiled from make_precompiler_url, Makefile as the fa
                         "url" => "https://example.com/v0.2.0/@{artefact_filename}"}],
     "source" => %{"kind" => "make", "targets" => ["all"], "env_resolved" => false}} = native'
 
-package make_src 'compilers: [:elixir_make] ++ Mix.compilers(), make_cwd: "c_src", make_env: %{"A" => 1}'
+check "the toolchain OTP's NIF version, the most a precompiled NIF may be" \
+  elixir -e "%{\"nif_version\" => v} = \"$pkgs/make_pre.json\" |> File.read!() |> JSON.decode!(); ^v = to_string(:erlang.system_info(:nif_version))"
+
+package make_src 'compilers: [:elixir_make] ++ Mix.compilers(), make_cwd: "c_src", make_env: %{"A" => 1},
+    make_targets: ["all"], make_args: ["-j1", "V=1"]'
 inspect_pkg make_src >/dev/null 2>&1
-check "elixir_make, nothing published: the Makefile, make_cwd and make_env" native make_src '
+check "elixir_make, nothing published: the Makefile, make_cwd, make_env, make_args after the targets" native make_src '
   %{"precompiled" => [], "source" => %{"kind" => "make", "makefile" => "Makefile", "cwd" => "c_src",
-                                       "env" => %{"A" => "1"}, "env_resolved" => true}} = native'
+                                       "targets" => ["all", "-j1", "V=1"], "env" => %{"A" => "1"}, "env_resolved" => true}} = native'
+
+# As elixir_make: make_force_build, or a -dev version, builds from source
+# whatever is published.
+package forced 'compilers: [:elixir_make] ++ Mix.compilers(), make_force_build: true,
+    make_precompiler: {:nif, CCPrecompiler}, make_precompiler_url: "https://example.com/@{artefact_filename}"'
+printf '%%{}\n' >"$pkgs/forced/checksum.exs"
+inspect_pkg forced >/dev/null 2>&1
+check "make_force_build: the Makefile, not what's published" native forced '
+  %{"precompiled" => [], "source" => %{"kind" => "make"}} = native'
+mkdir -p "$pkgs/dev_ver/lib"
+printf 'defmodule DevVer.MixProject do\n  use Mix.Project\n  def project, do: [app: :dev_ver, version: "0.3.0-dev", compilers: [:elixir_make] ++ Mix.compilers(), make_precompiler: {:nif, CCPrecompiler}, make_precompiler_url: "https://example.com/@{artefact_filename}"]\nend\n' >"$pkgs/dev_ver/mix.exs"
+printf '%%{}\n' >"$pkgs/dev_ver/checksum.exs"
+inspect_pkg dev_ver >/dev/null 2>&1
+check "a -dev version: the Makefile, not what's published" native dev_ver '
+  %{"precompiled" => [], "source" => %{"kind" => "make"}} = native'
 
 package rust_pre 'deps: []'
 cat >"$pkgs/rust_pre/lib/impl.ex" <<'EX'

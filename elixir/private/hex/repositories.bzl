@@ -21,36 +21,9 @@ Given the lock's mix.exs, the hub also evaluates it once per Mix env
 
 load("//elixir/private:mix_project.bzl", "render_mix_bzl")
 load("//elixir/private:repositories.bzl", "PLATFORMS", "host_platform")
-load(":native.bzl", "MAKE_TRIPLES", "NATIVE_CHOICES", "RUSTLER_TRIPLES", "native_plan", "nif_make_build", "parse_checksum_file")
+load(":native.bzl", "MAKE_TRIPLES", "NATIVE_CHOICES", "RUSTLER_TRIPLES", "missing_nif_build", "native_plan", "nif_make_build", "parse_checksum_file")
 
 _ELIXIR_APPS = ["elixir", "eex", "logger", "ex_unit", "iex", "mix"]
-
-# What the developer's shell may export that would change how the inspector's
-# VM boots or what Mix reads. rctx.execute inherits the client environment,
-# and None unsets a variable (Bazel 9). Bazel never sees these change, so an
-# inherited one would make the repository depend on the shell it was fetched
-# from — and these repositories are cached for every workspace on the machine.
-_UNSET_HOST_ENV = {name: None for name in [
-    "ELIXIR_ERL_OPTIONS",
-    "ERL_AFLAGS",
-    "ERL_COMPILER_OPTIONS",
-    "ERL_FLAGS",
-    "ERL_LIBS",
-    "ERL_ZFLAGS",
-    "HEX_HOME",
-    "HEX_MIRROR",
-    "HEX_OFFLINE",
-    "MIX_ARCHIVES",
-    "MIX_BUILD_PATH",
-    "MIX_BUILD_ROOT",
-    "MIX_DEPS_PATH",
-    "MIX_EXS",
-    "MIX_HOME",
-    "MIX_LOCKFILE",
-    "MIX_PATH",
-    "MIX_TARGET",
-    "MIX_XDG",
-]}
 
 # A GIT_DIR exported by a git hook (running Bazel from pre-push, say) would
 # point `git init .` at the developer's checkout instead of the repository.
@@ -81,14 +54,25 @@ def _run_script(rctx, script, args, what):
         cmd.extend(["-pa", str(ex_lib.get_child(app).get_child("ebin"))])
     rctx.file("_rules_elixir/home/.keep", "")
     cmd.extend(["-s", "elixir", "start_cli", "-extra", str(rctx.path(script))] + [str(a) for a in args])
+
+    # Nothing from the developer's shell but PATH. rctx.execute inherits the
+    # client environment, Bazel never sees it change, and these repositories
+    # are cached for every workspace on the machine: an ERL_FLAGS or MIX_HOME,
+    # or a variable a mix.exs reads (exqlite's EXQLITE_USE_SYSTEM switches it
+    # to the system SQLite), would make one depend on the shell it was
+    # fetched from.
+    env_tool = rctx.which("env")
+    if env_tool == None:
+        fail("rules_elixir: no `env` on PATH, to run {} with a clean environment".format(what), stack_trace = False)
+    env = {
+        "HOME": str(rctx.path("_rules_elixir/home")),
+        "LANG": PLATFORMS[host].locale,
+        "LC_ALL": PLATFORMS[host].locale,
+        "MIX_ENV": "prod",
+        "PATH": rctx.os.environ.get("PATH", "/usr/bin:/bin"),
+    }
     res = rctx.execute(
-        cmd,
-        environment = _UNSET_HOST_ENV | {
-            "LANG": PLATFORMS[host].locale,
-            "LC_ALL": PLATFORMS[host].locale,
-            "MIX_ENV": "prod",
-            "HOME": str(rctx.path("_rules_elixir/home")),
-        },
+        [env_tool, "-i"] + ["{}={}".format(k, v) for k, v in sorted(env.items())] + cmd,
         working_directory = str(rctx.path(".")),
         timeout = 300,
     )
@@ -114,7 +98,12 @@ def _starlark_list(items):
     return "[\n" + "".join(["        {},\n".format(repr(i)) for i in items]) + "    ]"
 
 def _fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_by_platform):
-    """rustler_precompiled: puts each platform's artifact where it looks first."""
+    """rustler_precompiled: puts each platform's artifact where it looks first.
+
+    Returns:
+        {platform: what was looked for}, for the platforms it publishes nothing for.
+    """
+    missing = {}
     base_url = art.get("base_url")
     if not base_url:
         fail(
@@ -130,7 +119,8 @@ def _fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_b
             triple = RUSTLER_TRIPLES[plat]
             files = [f for f in sums if "-" + triple + "." in f]
             if not files:
-                fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple), stack_trace = False)
+                missing[plat] = triple
+                continue
             for f in files:
                 rctx.download(url = base_url + "/" + f, output = "_rustler_precompiled/" + f, sha256 = sums[f])
 
@@ -145,6 +135,7 @@ def _fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_b
 
     # Relative to the package root — the compile action's working dir.
     compile_env["RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH"] = "_rustler_precompiled"
+    return missing
 
 def _nif_version(name):
     """The (major, minor) of an artifact name's "nif-X.Y", or (0, 0)."""
@@ -173,18 +164,27 @@ def _files_under(rctx, root):
                 found.append(str(p)[len(base) + 1:])
     return sorted(found)
 
-def _fetch_make_precompiled(rctx, art, platforms, priv_by_platform):
-    """cc_precompiler: unpacks each platform's artifact, chosen at build time."""
+def _fetch_make_precompiled(rctx, art, platforms, nif_version, priv_by_platform):
+    """cc_precompiler: unpacks each platform's artifact, chosen at build time.
+
+    Returns:
+        {platform: what was looked for}, for the platforms it publishes nothing for.
+    """
     sums = parse_checksum_file(rctx.read(art["checksum_file"]))
     url = art["url"]
+    missing = {}
     for plat in platforms:
         triple = MAKE_TRIPLES[plat]
 
-        # Highest NIF version listed, by number (2.17 over 2.9). All are at
-        # most what OTP 26+ loads.
-        candidates = sorted(sorted([f for f in sums if "-" + triple + "-" in f]), key = _nif_version)
+        # As elixir_make picks: the highest NIF version listed (by number,
+        # 2.17 over 2.9) that the toolchain's OTP loads.
+        candidates = sorted(
+            sorted([f for f in sums if "-" + triple + "-" in f and _nif_version(f) <= nif_version]),
+            key = _nif_version,
+        )
         if not candidates:
-            fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple), stack_trace = False)
+            missing[plat] = "{}, NIF {}.{} or older".format(triple, nif_version[0], nif_version[1])
+            continue
         f = candidates[-1]
         out = "_precompiled/" + plat
         rctx.download_and_extract(
@@ -199,6 +199,7 @@ def _fetch_make_precompiled(rctx, art, platforms, priv_by_platform):
         if not files:
             fail("rules_elixir: {}'s precompiled {} is empty".format(rctx.attr.app, f), stack_trace = False)
         priv_by_platform[plat] = {"{}/{}".format(out, rel): rel for rel in files}
+    return missing
 
 def _native(rctx, info):
     """Provides the package's native half, in the shape native.bzl picks.
@@ -224,15 +225,36 @@ def _native(rctx, info):
         if plan.error:
             fail(plan.error, stack_trace = False)
         version = info.get("version") or rctx.attr.version
+        nif_version = _nif_version("nif-" + info.get("nif_version", "2.17"))
         platforms = sorted(rctx.attr.erl.values())
+        missing = {}
         for art in plan.precompiled:
             if art["kind"] == "rustler":
-                _fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_by_platform)
+                missing.update(_fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_by_platform))
             else:
-                _fetch_make_precompiled(rctx, art, platforms, priv_by_platform)
-        if plan.make:
-            load_stmt, body, priv = nif_make_build(plan.make)
+                missing.update(_fetch_make_precompiled(rctx, art, platforms, nif_version, priv_by_platform))
+
+        # A platform the package publishes nothing for: its Makefile there, if
+        # it has one; else a target that fails only when building for it.
+        for plat, what in sorted(missing.items()):
+            if plan.fallback:
+                priv_by_platform[plat] = {":native": "."}
+            else:
+                label, body = missing_nif_build(rctx.attr.app, plat, what)
+                build_append.append(body)
+                priv_by_platform[plat] = {label: "."}
+
+        # A select() needs a branch for every platform, or building for the
+        # others fails on no_match_error.
+        for by_platform in [priv_by_platform, env_by_platform]:
+            if by_platform:
+                for plat in platforms:
+                    by_platform.setdefault(plat, {})
+        if plan.make or (missing and plan.fallback):
+            load_stmt, body, make_priv = nif_make_build(plan.make or plan.fallback)
             build_append.append(body)
+            if plan.make:
+                priv = make_priv
 
     return struct(
         load_stmt = load_stmt,

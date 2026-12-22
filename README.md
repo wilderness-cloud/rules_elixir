@@ -151,17 +151,24 @@ wrote it.
   while it compiles, so rules_elixir reads what it declares and provides the
   NIF itself. By default that's the artifact the package publishes for the
   target platform (cc_precompiler, rustler_precompiled), pinned by the
-  checksum file it ships, as Mix fetches by default. A package that publishes
-  none has its own Makefile run (elixir_make), with the workspace's C
+  checksum file it ships, at the highest NIF version the toolchain's OTP
+  loads, as Mix fetches by default. A package that publishes none, or none
+  for that platform, or forces a build (`make_force_build`, a `-dev`
+  version) has its own Makefile run (elixir_make), with the workspace's C
   toolchain and a pinned GNU make: for any Linux target from any host, and
   for macOS on a Mac. Anything else (cargo, rebar3 hooks or the port
   compiler) fails at fetch time, naming the package and the override that
-  fixes it.
-  `elixir.override(native = "source")` builds a NIF from source even when
-  one is published. See [`examples/nifs`](examples/nifs/BUILD.bazel).
+  fixes it; a platform a package has no NIF for fails only when you build
+  for it. `elixir.override(native = "source")` builds a NIF from source
+  even when one is published. See [`examples/nifs`](examples/nifs/BUILD.bazel).
+  (On macOS, `nif_make` is tested with the zig toolchain; apple_support's
+  wrapped clang needs Xcode's environment, which it doesn't pass yet.)
 - **No host leakage.** Actions get no HOME, no `~/.mix`, no Hex cache and no
-  host OpenSSL. Everything they read is a declared input. (One exception: on
-  macOS, Makefiles run with Xcode's `make`, as Apple publishes none to pin.)
+  host OpenSSL, and inspecting a package sees nothing of your shell but PATH.
+  Everything Elixir and Erlang compiles read is a declared input. A
+  Makefile, like a genrule, runs on the host's shell and coreutils, and
+  whatever it calls besides the C toolchain and make (on macOS, Xcode's
+  `make`, as Apple publishes none to pin).
 
 ## Testing the rules
 

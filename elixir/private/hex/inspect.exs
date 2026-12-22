@@ -101,10 +101,22 @@ rustler_base_urls = fn ->
 end
 
 mix_native = fn config, compilers ->
+  # As elixir_make decides (compile.elixir_make.ex): a -dev version, or
+  # make_force_build, builds from source even when artifacts are published.
+  # (Its third trigger, the root project's `config :elixir_make, :force_build`,
+  # isn't the package's to say: elixir.override(native = "source") is that.)
+  dev_version? =
+    case Version.parse(to_string(config[:version])) do
+      {:ok, v} -> "dev" in v.pre
+      :error -> false
+    end
+
+  force_build? = dev_version? or config[:make_force_build] == true
+
   precompiled =
     Enum.reject(
       [
-        if(match?({:nif, CCPrecompiler}, config[:make_precompiler]) and
+        if(not force_build? and match?({:nif, CCPrecompiler}, config[:make_precompiler]) and
              is_binary(config[:make_precompiler_url]) and File.regular?("checksum.exs"),
            do: %{"kind" => "make", "url" => config[:make_precompiler_url], "checksum_file" => "checksum.exs"}
         ),
@@ -160,7 +172,8 @@ mix_native = fn config, compilers ->
         %{
           "kind" => "make",
           "makefile" => (if config[:make_makefile] in [nil, :default], do: "Makefile", else: config[:make_makefile]),
-          "targets" => config[:make_targets] || [],
+          # elixir_make runs `make <targets> <make_args>`.
+          "targets" => (config[:make_targets] || []) ++ (config[:make_args] || []),
           "cwd" => config[:make_cwd] || ".",
           "env" => if(env != :unresolved, do: Map.new(env, fn {k, v} -> {to_string(k), to_string(v)} end)),
           "env_resolved" => env != :unresolved
@@ -363,5 +376,9 @@ info =
     other ->
       %{"build_tool" => other, "app" => to_string(hex_meta["app"] || ""), "deps" => []}
   end
+
+# The NIF version precompiled artifacts may be at most: this BEAM's, the
+# toolchain's OTP, which every platform shares.
+info = Map.put(info, "nif_version", to_string(:erlang.system_info(:nif_version)))
 
 File.write!(out, JSON.encode!(info))

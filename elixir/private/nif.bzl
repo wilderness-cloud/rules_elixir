@@ -16,6 +16,11 @@ the same in one action, with three differences that keep it hermetic:
 
 What lands in priv/ is the rule's output, a directory the app's extra_priv
 merges into its own priv/.
+
+The action's environment is the C toolchain's (cc_common's, for a C compile)
+plus the default shell environment. That covers zig (hermetic_cc_toolchain)
+and Unix toolchains; apple_support's wrapped clang also wants Xcode's
+DEVELOPER_DIR and SDKROOT, which this doesn't pass yet.
 """
 
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")

@@ -1,7 +1,7 @@
 """Unit tests for native.bzl: which shape provides a package's NIF."""
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
-load("//elixir/private/hex:native.bzl", "native_plan", "nif_make_build")
+load("//elixir/private/hex:native.bzl", "missing_nif_build", "native_plan", "nif_make_build")
 
 # What inspect.exs reports, as in examples/nifs.
 _PRECOMPILED = {"kind": "make", "url": "https://example.com/v1/@{artefact_filename}", "checksum_file": "checksum.exs"}
@@ -12,11 +12,19 @@ _ARGON2 = {"precompiled": [], "source": _MAKE}
 def _defaults_test(ctx):
     env = unittest.begin(ctx)
 
-    # Published artifacts win, as Mix fetches them by default...
+    # Published artifacts win, as Mix fetches them by default, with the
+    # Makefile kept for platforms they don't cover...
     plan = native_plan("exqlite", _EXQLITE, "")
     asserts.equals(env, [_PRECOMPILED], plan.precompiled)
     asserts.equals(env, None, plan.make)
+    asserts.equals(env, _MAKE, plan.fallback)
     asserts.equals(env, None, plan.error)
+
+    # ...unless it can't run: then those platforms fail when built.
+    plan = native_plan("lazy_html", {"precompiled": [_PRECOMPILED], "source": dict(_MAKE, env_resolved = False)}, "")
+    asserts.equals(env, ([_PRECOMPILED], None, None), (plan.precompiled, plan.fallback, plan.error))
+    plan = native_plan("ex_secp256k1", {"precompiled": [{"kind": "rustler"}], "source": {"kind": "cargo"}}, "")
+    asserts.equals(env, None, plan.fallback)
 
     # ...and the Makefile runs when there are none.
     plan = native_plan("argon2_elixir", _ARGON2, "")
@@ -92,6 +100,21 @@ def _nif_make_build_test(ctx):
 
 nif_make_build_test = unittest.make(_nif_make_build_test)
 
+def _missing_nif_build_test(ctx):
+    env = unittest.begin(ctx)
+    label, body = missing_nif_build("vix", "macos_amd64", "x86_64-apple-darwin, NIF 2.17 or older")
+    asserts.equals(env, ":no_nif_macos_amd64", label)
+    for want in [
+        'name = "no_nif_macos_amd64",',
+        "vix publishes no precompiled NIF for macos_amd64 (x86_64-apple-darwin, NIF 2.17 or older)",
+        'elixir.override(app = \\"vix\\", ...)',
+        "exit 1",
+    ]:
+        asserts.true(env, want in body, "missing {} in:\n{}".format(want, body))
+    return unittest.end(env)
+
+missing_nif_build_test = unittest.make(_missing_nif_build_test)
+
 def native_test_suite(name):
     unittest.suite(
         name,
@@ -99,4 +122,5 @@ def native_test_suite(name):
         overrides_test,
         unsupported_test,
         nif_make_build_test,
+        missing_nif_build_test,
     )

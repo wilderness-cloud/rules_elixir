@@ -56,7 +56,13 @@ def _plan_error(app, msg, escape = True):
     msg = "rules_elixir: " + msg.format(app = app)
     if escape:
         msg += " " + _ESCAPE.format(app = app)
-    return struct(precompiled = [], make = None, error = msg)
+    return struct(precompiled = [], make = None, fallback = None, error = msg)
+
+def _makefile(source):
+    """`source` if it's a Makefile rules_elixir can run, else None."""
+    if source and source.get("kind") == "make" and source.get("env_resolved") != False:
+        return source
+    return None
 
 def native_plan(app, declared, prefer):
     """Which shape provides a package's native half.
@@ -70,11 +76,13 @@ def native_plan(app, declared, prefer):
             else source), "precompiled", "source" or "skip".
 
     Returns:
-        struct(precompiled, make, error): the precompiled artifact sets to
-        fetch, or the elixir_make spec to run, or why neither works. All empty
-        when there is nothing to provide.
+        struct(precompiled, make, fallback, error): the precompiled artifact
+        sets to fetch, or the elixir_make spec to run, or why neither works.
+        `fallback` is the Makefile to run for a platform the precompiled sets
+        don't cover, if the package has one. All empty when there is nothing
+        to provide.
     """
-    nothing = struct(precompiled = [], make = None, error = None)
+    nothing = struct(precompiled = [], make = None, fallback = None, error = None)
     if prefer not in NATIVE_CHOICES:
         return _plan_error(app, "elixir.override(native = {}) on {{app}}: use one of {}".format(repr(prefer), NATIVE_CHOICES[1:]), escape = False)
     if prefer == "skip":
@@ -89,13 +97,13 @@ def native_plan(app, declared, prefer):
     kind = source.get("kind") if source else None
 
     if precompiled and prefer != "source":
-        return struct(precompiled = precompiled, make = None, error = None)
+        return struct(precompiled = precompiled, make = None, fallback = _makefile(source), error = None)
     if prefer == "precompiled":
         return _plan_error(app, "{app} publishes no precompiled NIF for rules_elixir to fetch.")
     if kind == "make":
-        if source.get("env_resolved") == False:
+        if not _makefile(source):
             return _plan_error(app, "{app}'s make_env calls into its dependencies, so rules_elixir can't evaluate it to run its Makefile.")
-        return struct(precompiled = [], make = source, error = None)
+        return struct(precompiled = [], make = source, fallback = None, error = None)
     if not source:
         return _plan_error(app, "{app} has no source build rules_elixir knows; it only publishes precompiled NIFs.")
     return _plan_error(app, _UNSUPPORTED.get(kind, "{app} builds native code with " + str(kind) + ", which rules_elixir can't run."))
@@ -130,6 +138,40 @@ nif_make(
         env = repr(source.get("env") or {}),
     )
     return 'load("@rules_elixir//elixir/private:nif.bzl", "nif_make")', body, {":native": "."}
+
+def missing_nif_build(app, plat, what):
+    """BUILD content for a platform `app` provides no NIF for.
+
+    Every platform the toolchain declares is fetched at once, but a package
+    that skips one (say, Intel Macs) should only fail builds *for* it.
+
+    Args:
+        app: the package's app name.
+        plat: the rules_elixir platform (linux_arm64, ...).
+        what: what was looked for, for the message (a triple, NIF version).
+
+    Returns:
+        (label of a target that fails when built, saying why; BUILD body).
+    """
+    name = "no_nif_" + plat
+    msg = ("rules_elixir: {app} publishes no precompiled NIF for {plat} ({what}) and has no " +
+           "Makefile rules_elixir can run. Build for another platform, or give it a build_file " +
+           "or extra_priv with elixir.override(app = \"{app}\", ...).").format(app = app, plat = plat, what = what)
+    body = """\
+# {app} has no NIF for {plat}: building for it fails here, saying so.
+genrule(
+    name = {name},
+    outs = [{out}],
+    cmd = {cmd},
+)
+""".format(
+        app = app,
+        plat = plat,
+        name = repr(name),
+        out = repr(name + ".txt"),
+        cmd = repr("echo '" + msg.replace("'", "'\\''").replace("$", "$$") + "' >&2; exit 1"),
+    )
+    return ":" + name, body
 
 def parse_checksum_file(content):
     """Parses a checksum-*.exs map: {"file.tar.gz" => "sha256:<hex>", ...}.
