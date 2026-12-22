@@ -469,21 +469,25 @@ git_package = repository_rule(
 )
 
 def _write_mix_bzl(rctx):
-    """mix.bzl: the deps the project's mix.exs declares, per Mix env."""
+    """mix.bzl: what the project's mix.exs and .formatter.exs declare, per Mix env."""
     mix_exs = rctx.attr.mix_exs
 
     # rctx.read watches the file, so editing mix.exs re-runs this repo alone.
     # A copy is evaluated: were it to read another file (which Bazel couldn't
     # know to watch), it fails here instead of going stale.
     rctx.file("_rules_elixir/project/mix.exs", rctx.read(mix_exs))
-    out = rctx.path("_rules_elixir/project.json")
-    _run_script(
-        rctx,
-        rctx.attr._project,
-        [rctx.path(rctx.attr._mix_deps), rctx.path("_rules_elixir/project/mix.exs"), out],
-        "evaluating {}".format(mix_exs),
-    )
-    rctx.file("mix.bzl", render_mix_bzl(mix_exs, json.decode(rctx.read(out)), rctx.attr.apps))
+    args = [rctx.path(rctx.attr._mix_deps), rctx.path("_rules_elixir/project/mix.exs"), rctx.path("_rules_elixir/project.json")]
+
+    # The .formatter.exs beside it, for mix_project's format test. Watched
+    # even while missing, so creating one re-runs this repo too.
+    formatter = rctx.path(mix_exs).dirname.get_child(".formatter.exs")
+    rctx.watch(formatter)
+    if formatter.exists:
+        rctx.file("_rules_elixir/project/.formatter.exs", rctx.read(formatter))
+        args.append(rctx.path("_rules_elixir/project/.formatter.exs"))
+
+    _run_script(rctx, rctx.attr._project, args, "evaluating {}".format(mix_exs))
+    rctx.file("mix.bzl", render_mix_bzl(mix_exs, json.decode(rctx.read(args[2])), rctx.attr.apps))
 
 def _hub_impl(rctx):
     if rctx.attr.mix_exs:

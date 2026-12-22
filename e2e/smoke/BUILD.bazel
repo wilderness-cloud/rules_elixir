@@ -1,41 +1,4 @@
-load("@deps//:mix.bzl", "mix_build_deps", "mix_deps")
-load("@rules_elixir//elixir:defs.bzl", "elixir_app", "elixir_config", "elixir_release", "elixir_test")
+load("@deps//:mix.bzl", "mix_project")
 
-elixir_config(
-    name = "config",
-    srcs = glob(
-        ["config/*.exs"],
-        exclude = ["config/runtime.exs"],
-    ),
-    entry = "config/config.exs",
-    runtime = "config/runtime.exs",
-)
-
-elixir_app(
-    name = "hello",
-    srcs = glob(["lib/**/*.ex"]),
-    build_deps = mix_build_deps(),  # mix.exs deps with runtime: false
-    config = ":config",
-    extra_applications = ["logger"],
-    mix_exs = "mix.exs",
-    mod = "Hello.Application",
-    version = "0.1.0",
-    deps = mix_deps(),  # the rest, per Mix env
-)
-
-elixir_test(
-    name = "test",
-    size = "small",
-    srcs = glob(["test/**/*_test.exs"]),
-    app = ":hello",
-    config = ":config",
-    mix_exs = "mix.exs",
-    test_helper = "test/test_helper.exs",
-)
-
-elixir_release(
-    name = "release",
-    app = ":hello",
-    config = ":config",
-    mix_exs = "mix.exs",
-)
+# config, hello, test, lock and iex from mix.exs, plus the release.
+mix_project(release = True)

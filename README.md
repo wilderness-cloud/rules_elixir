@@ -35,48 +35,33 @@ register_toolchains("@elixir_toolchains//:all")
 
 ```starlark
 # BUILD.bazel
-load("@deps//:mix.bzl", "mix_build_deps", "mix_deps")
-load("@rules_elixir//elixir:defs.bzl", "elixir_app", "elixir_config", "elixir_release", "elixir_test")
+load("@deps//:mix.bzl", "mix_project")
 
-elixir_config(
-    name = "config",
-    srcs = glob(["config/*.exs"], exclude = ["config/runtime.exs"]),
-    entry = "config/config.exs",
-    runtime = "config/runtime.exs",
-)
+# config, hello, test, lock and iex from mix.exs, plus the release.
+mix_project(release = True)
+```
 
-elixir_app(
-    name = "hello",
-    srcs = glob(["lib/**/*.ex"]),
-    build_deps = mix_build_deps(),  # mix.exs deps with runtime: false
-    config = ":config",
-    extra_applications = ["logger"],
-    mix_exs = "mix.exs",
-    mod = "Hello.Application",
-    version = "0.1.0",
-    deps = mix_deps(),  # the rest, per Mix env
-)
+`bazel test //...` runs ExUnit and checks the lock; `bazel run //:iex` opens
+`iex -S mix` on the Bazel-built app; `bazel run //:release -- start` runs the
+release, as `_build/prod/rel/hello/bin/hello start` would.
 
-elixir_test(
-    name = "test",
-    size = "small",
-    srcs = glob(["test/**/*_test.exs"]),
-    app = ":hello",
-    config = ":config",
-    mix_exs = "mix.exs",
-    test_helper = "test/test_helper.exs",
-)
+`mix_project` reads what it needs from mix.exs when the lock's repository is
+fetched: the app's name, version and `application/0`, its `elixirc_paths` per
+Mix env, its dependencies and custom Mix compilers. It also reads
+`.formatter.exs`, and adds a `format` test when there is one. Pass a target's
+attributes as a dict to change it, or `False` to leave it out:
 
-elixir_release(
-    name = "release",
-    app = ":hello",
-    config = ":config",
-    mix_exs = "mix.exs",
+```starlark
+mix_project(
+    exclude = ["priv/static/assets/**"],  # what Mix tasks write into the tree
+    release = {"app_priv": {":static": "static"}},
+    test = {"ecto_repos": ["Shop.Repo"], "size": "medium"},
+    warnings_as_errors = True,  # other arguments go to the app (elixir_app)
 )
 ```
 
-`bazel test //...` runs ExUnit; `bazel run //:release -- start` runs the
-release, as `_build/prod/rel/hello/bin/hello start` would.
+The rules it calls are public too (see API), for projects that don't follow
+Mix's layout. [`examples/`](examples) uses them one by one.
 
 If you also run Mix in the same tree, keep its output out of Bazel's view with
 a `REPO.bazel`:
@@ -135,7 +120,7 @@ wrote it.
 |---|---|
 | `elixir.toolchain` | Prebuilt OTP (builds.hex.pm on Linux, erlef/otp_builds on macOS 15+) and precompiled Elixir, pinned and relocatable. Registers two toolchain types: `toolchain_type` (compiles, resolved against the exec platform) and `runtime_toolchain_type` (the OTP a release ships, resolved against the target, so arm64 releases build on amd64) |
 | `elixir.lock` | A `mix.lock` → `@<name>` hub of Hex/git package repos, BUILD files generated from each package's mix.exs/rebar.config |
-| `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, so a BUILD file needn't list them |
+| `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_project()`, the project's config, app, test, format, lock, iex and (on request) release targets from mix.exs and .formatter.exs; and `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, for hand-written targets |
 | `elixir.override` | Per-package: `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps` |
 | `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs`. `dep_env` compiles it as Mix compiles a dependency: `Mix.env()` is `:prod` (or the dep's `env:`) under the project's config. Generated Hex and git packages set it; a path dep's BUILD file can |
 | `elixir_config` | `config/*.exs` as compile-time config |

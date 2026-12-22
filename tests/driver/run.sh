@@ -69,18 +69,20 @@ sandbox() {
   mv "$root/apps/demo/broken_test.exs.txt" "$root/broken_test.exs"
 
   local common='"app": "demo", "project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "env_vars": {}'
-  compile_spec() { # compile_spec <deps_apps> <build_deps_apps>
+  compile_spec() { # compile_spec <deps_apps> <build_deps_apps> [<erlc_opts_etf>]
     printf '{%s, "version": "0.1.0", "language": "elixir", "out": "%s", "code_paths": [],
       "elixir_srcs": ["apps/demo/lib/demo.ex"], "erlang_srcs": ["apps/demo/src/demo_erl.erl"],
       "leex_srcs": ["apps/demo/src/demo_lexer.xrl"], "yecc_srcs": ["apps/demo/src/demo_parser.yrl"], "include_dirs": [], "app_src": null, "mix_env": "prod",
-      "erlc_opts_etf": "", "elixirc_opts_etf": "", "app_spec_etf": "", "mod": "",
+      "erlc_opts_etf": "%s", "elixirc_opts_etf": "", "app_spec_etf": "", "mod": "",
       "extra_applications": ["logger"], "included_applications": [], "deps_apps": %s,
       "build_deps_apps": %s, "strict_deps": true, "optional_deps_apps": [], "priv": [],
       "include_files": [], "config": {"entry": "apps/demo/config/config.exs", "env": "prod"},
-      "warnings_as_errors": true, "mix_compilers": []}' "$common" "$out" "$1" "$2"
+      "warnings_as_errors": true, "mix_compilers": []}' "$common" "$out" "${3:-}" "$1" "$2"
   }
   compile_spec '["jason"]' '["esbuild"]' >"$root/compile.json"
   compile_spec '["esbuild"]' '[]' >"$root/compile_drift.json"
+  # erlc_options: [] (Mix's default; "g2o=" is []'s ETF).
+  compile_spec '["jason"]' '["esbuild"]' 'g2o=' >"$root/compile_erlc_opts.json"
 
   # A Hex package under a project built for test, as beam_app's spec has it
   # with dep_env = "prod".
@@ -182,12 +184,19 @@ check "compiles a dependency under a test project" drive "$s1" compile env_dep.j
 # (:prod), the MIX_ENV variable and the config are the project's.
 check "a dependency sees Mix.env() :prod, MIX_ENV=test and config_env() :test" \
   elixir -pa "$s1/$dep_out/ebin" -e '{:prod, "test", :test} = EnvDep.seen()'
+# Mix adds :debug_info to the project's erlc_options, [] by default.
+s3="$(sandbox 3)"
+check "compiles with erlc_options: []" drive "$s3" compile compile_erlc_opts.json
+check "Erlang modules keep debug info under erlc_options: [], as Mix's do" \
+  elixir -e "{:ok, {_, [debug_info: {:debug_info_v1, _, {code, _}}]}} = :beam_lib.chunks(~c\"$s3/$out/ebin/demo_erl.beam\", [:debug_info]); true = is_list(code)"
 
 # ── project ─────────────────────────────────────────────────────────────────
 echo "project"
 project="$work/project"
 mkdir -p "$project"
-project_exs() { elixir "$driver/../hex/project.exs" "$driver/mix_deps.ex" "$project/mix.exs" "$project/out.json"; }
+project_exs() { elixir "$driver/../hex/project.exs" "$driver/mix_deps.ex" "$project/mix.exs" "$project/out.json" "$@"; }
+# facts <elixir assertions on `out`, the decoded JSON>: passes unless they raise.
+facts() { elixir -e "out = \"$project/out.json\" |> File.read!() |> JSON.decode!(); $1"; }
 # declares <env> <deps> <build_deps>: names, space-separated, in order.
 declares() {
   elixir -e '
@@ -203,7 +212,17 @@ defmodule EnvDeps.MixProject do
   use Mix.Project
   @env Mix.env()
 
-  def project, do: [app: :env_deps, version: "0.1.0", deps: deps(@env)]
+  def project do
+    [
+      app: :env_deps,
+      version: "0.1.0",
+      elixirc_paths: if(@env == :test, do: ["lib", "test/support"], else: ["lib"]),
+      compilers: [:phoenix_live_view] ++ Mix.compilers(),
+      deps: deps(@env)
+    ]
+  end
+
+  def application, do: [mod: {EnvDeps.Application, []}, extra_applications: [:logger]]
 
   defp deps(:dev), do: [{:only_in_dev, "~> 1.0"} | deps(:other)]
 
@@ -223,6 +242,34 @@ check "dev deps, including a module attribute's" declares dev "esbuild jason onl
 check "test deps (only: :test; runtime: false)" declares test "jason lazy_html shared" "esbuild"
 check "prod deps" declares prod "jason shared" "esbuild"
 check "path deps keep their path" grep -qF '"path":"../../packages/shared"' "$project/out.json"
+# What mix_project builds the app from.
+check "project facts: app, version, test/support only under test, custom compilers" facts '
+  %{"app" => "env_deps", "version" => "0.1.0", "elixirc_paths" => ["lib"], "test_paths" => ["test"],
+    "compilers" => ["phoenix_live_view"]} = out["dev"]["project"]
+  %{"elixirc_paths" => ["lib", "test/support"]} = out["test"]["project"]
+  nil = out["formatter"]'
+check "application/0 as ETF, as the driver reads it" facts '
+  [mod: {EnvDeps.Application, []}, extra_applications: [:logger]] =
+    out["prod"]["project"]["app_spec_etf"] |> Base.decode64!() |> :erlang.binary_to_term()'
+cat >"$project/.formatter.exs" <<'FMT'
+[
+  import_deps: [:jason],
+  plugins: [Some.Plugin],
+  subdirectories: ["priv/*/migrations"],
+  inputs: ["{mix,.formatter}.exs", "*.{heex,ex}", "{config,lib}/**/*.{ex,exs}", "lib/**.ex",
+           "../outside/*.ex", "/abs/*.ex", "src/file?.erl", "./test/[ab]_x.exs"]
+]
+FMT
+check "evaluates .formatter.exs too" project_exs "$project/.formatter.exs"
+# Braces expanded; ?, [..] and a ** inside a segment widened to what Bazel's
+# glob takes; patterns leaving the project dropped; subdirectories' own
+# .formatter.exs and files added.
+check ".formatter.exs inputs as Bazel globs, import_deps, plugins" facts '
+  %{"import_deps" => ["jason"], "plugins" => true, "srcs" => srcs} = out["formatter"]
+  want = [".formatter.exs", "mix.exs", "*.heex", "*.ex", "config/**/*.ex", "config/**/*.exs",
+          "lib/**/*.ex", "lib/**/*.exs", "src/file*.erl", "test/*_x.exs",
+          "priv/*/migrations/.formatter.exs", "priv/*/migrations/**"]
+  if srcs != want, do: raise("got #{inspect(srcs)}")'
 printf 'defmodule Reads.MixProject do\n  use Mix.Project\n  def project, do: [app: :reads, version: File.read!("VERSION")]\nend\n' >"$project/mix.exs"
 check "a mix.exs reading another file fails, naming it" fails_saying "VERSION" project_exs
 

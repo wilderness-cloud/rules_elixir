@@ -13,7 +13,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-aquery="$(bazel aquery --config=ci 'mnemonic("ElixirDriver", deps(//...))' 2>/dev/null)"
+# //:iex is tagged manual, so named: it is the dev build.
+aquery="$(bazel aquery --config=ci 'mnemonic("ElixirDriver", deps(//... + //:iex))' 2>/dev/null)"
 drivers="$(grep -c 'Mnemonic: ElixirDriver' <<<"$aquery" || true)"
 if [[ "$drivers" != 1 ]]; then
   grep -E 'Target:|Configuration:' <<<"$aquery" >&2 || true
