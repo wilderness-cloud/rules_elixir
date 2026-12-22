@@ -40,15 +40,20 @@ LD_LIBRARY_PATH="$ROOTDIR/rules_elixir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export RULES_ELIXIR_ORIG_LD_LIBRARY_PATH LD_LIBRARY_PATH
 """
 
-def _vendor_deb(rctx, name, urls, sha256, libs):
-    """Unpacks a pinned .deb and links `libs` from it into rules_elixir/lib."""
-    out = "_" + name
+def _extract_deb(rctx, urls, sha256, out):
+    """Downloads a pinned .deb and unpacks its files into `out`."""
     rctx.download_and_extract(url = urls, sha256 = sha256, type = "deb", output = out)
 
     # Bazel's deb support yields the inner data archive; unpack it if so.
     for p in rctx.path(out).readdir():
         if p.basename.startswith("data.tar"):
             rctx.extract(p, output = out)
+            rctx.delete(p)
+
+def _vendor_deb(rctx, name, urls, sha256, libs):
+    """Unpacks a pinned .deb and links `libs` from it into rules_elixir/lib."""
+    out = "_" + name
+    _extract_deb(rctx, urls, sha256, out)
     libdir = rctx.path("{}/usr/lib/{}".format(out, rctx.attr.libssl_triple))
     if not libdir.exists:
         fail("{} .deb has no usr/lib/{}".format(name, rctx.attr.libssl_triple))
@@ -431,8 +436,10 @@ beam_toolchains = repository_rule(
 
 def _make_tool_impl(rctx):
     if rctx.attr.urls:
-        rctx.download_and_extract(url = rctx.attr.urls, sha256 = rctx.attr.sha256, type = "deb")
+        _extract_deb(rctx, rctx.attr.urls, rctx.attr.sha256, ".")
         binary = "usr/bin/make"
+        if not rctx.path(binary).exists:
+            fail("rules_elixir: the make .deb ({}) has no {}".format(rctx.attr.urls[0], binary))
     else:
         # macOS: Xcode's (Command Line Tools') GNU make, which every Mac that
         # builds anything has. Apple ships no make as a download.
