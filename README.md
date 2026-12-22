@@ -137,7 +137,7 @@ wrote it.
 | `elixir.lock` | A `mix.lock` → `@<name>` hub of Hex/git package repos, BUILD files generated from each package's mix.exs/rebar.config |
 | `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, so a BUILD file needn't list them |
 | `elixir.override` | Per-package: `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps` |
-| `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs` |
+| `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs`. `dep_env` compiles it as Mix compiles a dependency: `Mix.env()` is `:prod` (or the dep's `env:`) under the project's config. Generated Hex and git packages set it; a path dep's BUILD file can |
 | `elixir_config` | `config/*.exs` as compile-time config |
 | `elixir_test` | ExUnit as a Bazel test (JUnit XML, sharding, `--test_filter`, services, Ecto setup); `bazel coverage` writes LCOV (cover-compiled from debug info, `test_coverage[:ignore_modules]` honoured) |
 | `elixir_run_test` | `mix run [--no-start] -e '…'` as a test, e.g. an architecture check from a precommit alias |

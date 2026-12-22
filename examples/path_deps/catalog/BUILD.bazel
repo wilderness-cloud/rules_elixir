@@ -11,6 +11,9 @@ exports_files(["mix.exs"])
 elixir_app(
     name = "catalog",
     srcs = glob(["lib/**/*.ex"]),
+    # Mix compiles a path dependency as it does a Hex one: in :prod (the
+    # default of its `env:` option), whatever env storefront builds in.
+    dep_env = "prod",
     extra_applications = ["logger"],
     mix_exs = "mix.exs",
     version = "0.1.0",

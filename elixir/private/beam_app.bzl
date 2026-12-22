@@ -88,6 +88,7 @@ def _beam_app_impl(ctx):
     tc = ctx.toolchains[BEAM_TOOLCHAIN_TYPE]
     app = ctx.attr.app_name or ctx.label.name
     env = ctx.attr._env[BuildSettingInfo].value
+    mix_env = ctx.attr.dep_env or env
     config = ctx.attr._config[ElixirConfigInfo]
 
     lib_dir = ctx.actions.declare_directory("{}.beam/{}".format(ctx.label.name, app))
@@ -111,7 +112,10 @@ def _beam_app_impl(ctx):
         "include_dirs": [project_dir + "/" + d for d in ctx.attr.include_dirs],
         "app_src": ctx.file.app_src.path if ctx.file.app_src else None,
         "mix_exs": ctx.file.mix_exs.path if ctx.file.mix_exs else None,
-        "mix_env": env,
+        # Mix.env() while it compiles; the config, and MIX_ENV, stay the
+        # parent's (see dep_env).
+        "mix_env": mix_env,
+        "parent_env": env,
         "erlc_opts_etf": ctx.attr.erlc_opts_etf,
         "elixirc_opts_etf": ctx.attr.elixirc_opts_etf,
         "app_spec_etf": ctx.attr.app_spec_etf,
@@ -197,11 +201,11 @@ def _beam_app_impl(ctx):
             source_attributes = ["srcs", "erlang_srcs"],
             dependency_attributes = ["deps", "build_deps"],
             extensions = ["ex", "erl"],
-            baseline_coverage_files = _baseline_coverage(ctx, tc, lib_dir, env),
+            baseline_coverage_files = _baseline_coverage(ctx, tc, lib_dir, mix_env, env),
         ),
     ]
 
-def _baseline_coverage(ctx, tc, lib_dir, env):
+def _baseline_coverage(ctx, tc, lib_dir, mix_env, parent_env):
     """Every line this app's modules could run, at 0 calls, as LCOV.
 
     Bazel merges it into the combined coverage report, so an app no test
@@ -217,7 +221,8 @@ def _baseline_coverage(ctx, tc, lib_dir, env):
         "ebin": lib_dir.path + "/ebin",
         "sources": [f.path for f in ctx.files.srcs + ctx.files.erlang_srcs],
         "mix_exs": ctx.file.mix_exs.path if ctx.file.mix_exs else None,
-        "mix_env": env,
+        "mix_env": mix_env,
+        "parent_env": parent_env,
         "out": out.path,
     }))
     args = ctx.actions.args()
@@ -277,6 +282,16 @@ _COMMON_ATTRS = {
               "(see RulesElixir.DepsCheck). Generated Hex BUILD files set False.",
     ),
     "compile_env": attr.string_dict(doc = "Environment variables for the compile action."),
+    "dep_env": attr.string(
+        values = ["", "dev", "test", "prod"],
+        doc = "For an app the project takes as a Mix dependency: what `Mix.env()` returns while it " +
+              "compiles. Mix compiles every dependency (Hex, git, path, `in_umbrella`) in its `env:` " +
+              "option, `:prod` by default, whatever the project's own env. Only an umbrella's own apps " +
+              "share the project's. Config and the MIX_ENV variable stay the project's. Generated Hex " +
+              "and git packages set \"prod\". Empty, the default, follows //elixir/settings:env. " +
+              "It belongs to the target, not to an edge: leave it empty on a path library that is " +
+              "also tested as a project of its own, as `mix test` in its directory would build it.",
+    ),
     "mix_compilers": attr.string_list(
         doc = "Custom Mix compilers to run around compile.elixir (e.g. phoenix_live_view), " +
               "via Mix's own compiler protocol. Implies nothing about NIFs.",

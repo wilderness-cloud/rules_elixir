@@ -293,6 +293,9 @@ alias(
         "    build_deps = {},".format(_starlark_list([_dep_label(hub, d) for d in build_deps])),
         "    optional_apps = {},".format(repr(optional)),
         "    compile_env = {},".format(_platform_select(compile_env, env_by_platform)),
+        # Mix compiles a dependency in :prod whatever the project's env (its
+        # `env:` option's default; inspect.exs read this mix.exs in :prod too).
+        '    dep_env = "prod",',
         # Edges come from mix.lock, not from this package's mix.exs (whose
         # deps include optional/dev/test ones the lock may not carry).
         "    strict_deps = False,",
