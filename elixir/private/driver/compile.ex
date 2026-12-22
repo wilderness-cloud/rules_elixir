@@ -96,8 +96,12 @@ defmodule RulesElixir.Compile do
     :ok
   end
 
+  # Mix (compile.erlang) appends :debug_info to the project's own options, so
+  # a `debug_info: false` there still wins; rebar3 adds it unless erl_opts
+  # say no_debug_info. Without it, :cover can't instrument the module.
   defp erlc_opts(spec) do
-    etf(spec["erlc_opts_etf"], [:debug_info])
+    opts = etf(spec["erlc_opts_etf"], [])
+    if :no_debug_info in opts, do: List.delete(opts, :no_debug_info), else: opts ++ [:debug_info]
   end
 
   defp yecc_leex(yecc, leex, gen_dir) do
