@@ -5,8 +5,21 @@
 #      digested JS and CSS bundles that page links to
 #   2. on Linux, builds for linux_arm64 from this host: ERTS and the NIFs are
 #      arm64 (the zig toolchain cross-compiles exqlite)
+#
+# And first, from analysis alone: the rules_elixir driver compiles once for
+# the whole workspace, though its apps build for prod (release), test (tests,
+# format) and dev (iex).
 set -euo pipefail
 cd "$(dirname "$0")"
+
+aquery="$(bazel aquery --config=ci 'mnemonic("ElixirDriver", deps(//...))' 2>/dev/null)"
+drivers="$(grep -c 'Mnemonic: ElixirDriver' <<<"$aquery" || true)"
+if [[ "$drivers" != 1 ]]; then
+  grep -E 'Target:|Configuration:' <<<"$aquery" >&2 || true
+  echo "FAIL: the driver compiles $drivers times, not once" >&2
+  exit 1
+fi
+echo "ok    one driver compile for every configuration"
 
 bazel build --config=ci //:release
 release="$(bazel cquery --config=ci --output=files //:release 2>/dev/null)"

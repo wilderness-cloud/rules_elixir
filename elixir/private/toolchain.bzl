@@ -1,5 +1,5 @@
 """The BEAM toolchain: an OTP installation + the Elixir built for it + the
-rules_elixir driver, precompiled once per toolchain.
+rules_elixir driver, precompiled once per exec platform.
 
 Every BEAM action is one `erl` invocation:
 
@@ -107,17 +107,22 @@ def _beam_env(locale):
         "ERL_ZFLAGS": "",
     }
 
-def _beam_toolchain_impl(ctx):
-    env = _beam_env(ctx.attr.locale)
-    erl = ctx.file.erl
-    boot = ctx.file.boot
-    otp_root = _dirname(_dirname(erl.path))
-    elixir_root = _dirname(ctx.file.elixir_version_file.path)
-    boot_stem = boot.path[:-len(".boot")]
+_ERLANG_ATTRS = {
+    "otp": attr.label(allow_files = True, mandatory = True),
+    "erl": attr.label(allow_single_file = True, mandatory = True),
+    "boot": attr.label(allow_single_file = True, mandatory = True),
+    "elixir": attr.label(allow_files = True, mandatory = True),
+    "elixir_version_file": attr.label(allow_single_file = True, mandatory = True),
+    "locale": attr.string(default = "C.UTF-8", doc = "A UTF-8 locale the exec platform has."),
+}
 
-    # Precompile the driver (bazel/rules_elixir/elixir/private/driver/*.ex)
-    # once per toolchain with plain `elixirc` semantics.
-    driver_ebin = ctx.actions.declare_directory("driver_ebin")
+def _beam_driver_impl(ctx):
+    erl = ctx.file.erl
+    boot_stem = ctx.file.boot.path[:-len(".boot")]
+    elixir_root = _dirname(ctx.file.elixir_version_file.path)
+
+    # Plain `elixirc` over driver/*.ex.
+    driver_ebin = ctx.actions.declare_directory(ctx.label.name + "_ebin")
     args = ctx.actions.args()
     args.add_all([
         "-noshell",
@@ -135,15 +140,39 @@ def _beam_toolchain_impl(ctx):
     ctx.actions.run(
         executable = erl,
         arguments = [args],
-        inputs = depset(ctx.files.driver_srcs + [boot, ctx.file.elixir_version_file], transitive = [
+        inputs = depset(ctx.files.driver_srcs + [ctx.file.boot, ctx.file.elixir_version_file], transitive = [
             depset(ctx.files.otp),
             depset(ctx.files.elixir),
         ]),
         outputs = [driver_ebin],
-        env = env,
+        env = _beam_env(ctx.attr.locale),
         mnemonic = "ElixirDriver",
         progress_message = "Compiling the rules_elixir driver",
     )
+    return [DefaultInfo(files = depset([driver_ebin]))]
+
+beam_driver = rule(
+    implementation = _beam_driver_impl,
+    doc = """The rules_elixir driver (driver/*.ex), compiled once per exec platform.
+
+beam_toolchain takes it in the exec configuration. There the Mix env, config
+and hub flags are back at their defaults (scope = "target"), so every root
+app's configuration shares this one compile rather than each repeating it.""",
+    attrs = _ERLANG_ATTRS | {
+        "driver_srcs": attr.label(
+            allow_files = [".ex"],
+            default = "@rules_elixir//elixir/private/driver:srcs",
+        ),
+    },
+)
+
+def _beam_toolchain_impl(ctx):
+    env = _beam_env(ctx.attr.locale)
+    erl = ctx.file.erl
+    boot = ctx.file.boot
+    otp_root = _dirname(_dirname(erl.path))
+    elixir_root = _dirname(ctx.file.elixir_version_file.path)
+    boot_stem = boot.path[:-len(".boot")]
 
     otp_major = ctx.attr.otp_version.split(".")[0]
     return [platform_common.ToolchainInfo(
@@ -159,25 +188,21 @@ def _beam_toolchain_impl(ctx):
         otp_version = ctx.attr.otp_version,
         otp_release = otp_major,
         elixir_version = ctx.attr.elixir_version,
-        driver_ebin = driver_ebin,
+        driver_ebin = ctx.file.driver,
         driver_run = ctx.file.driver_run,
     )]
 
 beam_toolchain = rule(
     implementation = _beam_toolchain_impl,
-    attrs = {
-        "otp": attr.label(allow_files = True, mandatory = True),
+    attrs = _ERLANG_ATTRS | {
         "erts": attr.label(allow_files = True, mandatory = True),
-        "erl": attr.label(allow_single_file = True, mandatory = True),
-        "boot": attr.label(allow_single_file = True, mandatory = True),
-        "elixir": attr.label(allow_files = True, mandatory = True),
-        "elixir_version_file": attr.label(allow_single_file = True, mandatory = True),
         "otp_version": attr.string(mandatory = True),
         "elixir_version": attr.string(mandatory = True),
-        "locale": attr.string(default = "C.UTF-8", doc = "A UTF-8 locale the exec platform has."),
-        "driver_srcs": attr.label(
-            allow_files = [".ex"],
-            default = "@rules_elixir//elixir/private/driver:srcs",
+        "driver": attr.label(
+            allow_single_file = True,
+            cfg = "exec",
+            mandatory = True,
+            doc = "A beam_driver for the same OTP and Elixir.",
         ),
         "driver_run": attr.label(
             allow_single_file = True,

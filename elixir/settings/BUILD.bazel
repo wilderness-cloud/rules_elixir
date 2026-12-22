@@ -3,11 +3,19 @@ load("//elixir/private:config.bzl", "elixir_config")
 
 package(default_visibility = ["//visibility:public"])
 
+# All three flags are `scope = "target"`: an exec transition puts them back to
+# their defaults. Nothing built for the exec platform reads them (Elixir is
+# only ever compiled in the target configuration), and leaving them set there
+# would fork the exec configuration per root app: the toolchain's driver
+# (beam_driver, cfg = "exec") would compile once per app instead of once.
+# skylib's flags default to "universal" before 1.9.2, so say it.
+
 # The Mix environment every BEAM action compiles for. Mirrors MIX_ENV: tests
 # transition to "test", releases to "prod", `bazel run` dev targets to "dev".
 string_flag(
     name = "env",
     build_setting_default = "prod",
+    scope = "target",
     values = [
         "dev",
         "test",
@@ -24,6 +32,7 @@ string_flag(
 label_flag(
     name = "config",
     build_setting_default = ":no_config",
+    scope = "target",
 )
 
 elixir_config(name = "no_config")
@@ -38,6 +47,7 @@ elixir_config(name = "no_config")
 string_flag(
     name = "hub",
     build_setting_default = "",
+    scope = "target",
 )
 
 config_setting(

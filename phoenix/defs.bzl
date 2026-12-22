@@ -59,7 +59,7 @@ def _phoenix_assets_impl(ctx):
     for f in ctx.files.srcs:
         rel = _pkg_relative(f, pkg)
         if rel == None:
-            fail("{}: {} is outside the package".format(ctx.label, f.short_path))
+            fail("{}: {} is outside the package".format(ctx.label, f.short_path), stack_trace = False)
         copies.append("mkdir -p \"$P/$(dirname {rel})\" && cp -L {src} \"$P/\"{rel}".format(rel = _sh(rel), src = _sh(f.path)))
 
     links = []
@@ -74,7 +74,7 @@ def _phoenix_assets_impl(ctx):
     if ctx.attr.build_path:
         groups = ctx.attr.build_path[OutputGroupInfo]
         if "build_path" not in groups:
-            fail("{}: {} has no build_path output group (set capture_build_path = True)".format(ctx.label, ctx.attr.build_path.label))
+            fail("{}: {} has no build_path output group (set capture_build_path = True)".format(ctx.label, ctx.attr.build_path.label), stack_trace = False)
         build_path = groups.build_path.to_list()
         node_path += ":$EXEC/" + build_path[0].path
 

@@ -5,13 +5,25 @@ package(default_visibility = ["//visibility:public"])
 # One toolchain type covers the BEAM: an OTP installation paired with the
 # Elixir build compiled for that OTP major. They are never selected apart —
 # an Elixir is only valid on the OTP it was built for.
-toolchain_type(name = "toolchain_type")
+toolchain_type(
+    name = "toolchain_type",
+    no_match_error = "rules_elixir has no OTP that runs on this exec platform. Check that " +
+                     "MODULE.bazel calls register_toolchains(\"@elixir_toolchains//:all\"), and that " +
+                     "elixir.toolchain(otp_sha256 = {...}) has a checksum for the platform builds run on " +
+                     "(linux_amd64, linux_arm64, macos_amd64 or macos_arm64).",
+)
 
 # The OTP a release *runs on*: resolved against the target platform (the BEAM
 # toolchain above is resolved against the exec platform). elixir_release copies
 # ERTS and OTP's own applications (crypto's NIF, ...) from it, so an arm64
 # release built on an amd64 host carries arm64 ERTS.
-toolchain_type(name = "runtime_toolchain_type")
+toolchain_type(
+    name = "runtime_toolchain_type",
+    no_match_error = "rules_elixir has no OTP for the target platform (--platforms). It has " +
+                     "one for linux_amd64, linux_arm64, macos_amd64 and macos_arm64 (see " +
+                     "@rules_elixir//elixir/platforms) when elixir.toolchain(otp_sha256 = {...}) " +
+                     "has a checksum for it.",
+)
 
 exports_files(glob(["*.bzl"]))
 

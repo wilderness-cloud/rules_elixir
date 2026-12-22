@@ -65,7 +65,7 @@ def _priv_pairs(ctx):
     for f in ctx.files.priv:
         rel = _relative_to(f, ctx.label, ctx.attr.priv_prefix)
         if rel == None:
-            fail("{}: priv file {} is not under {}/".format(ctx.label, f.short_path, ctx.attr.priv_prefix))
+            fail("{}: priv file {} is not under {}/".format(ctx.label, f.short_path, ctx.attr.priv_prefix), stack_trace = False)
         pairs.append([f.path, rel])
     for target, dest in ctx.attr.extra_priv.items():
         files = target.files.to_list()

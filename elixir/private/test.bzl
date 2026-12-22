@@ -238,7 +238,7 @@ def _elixir_format_test_impl(ctx):
     for target in ctx.attr.import_deps:
         files = target.files.to_list()
         if not files:
-            fail("{}: import_deps entry {} has no files".format(ctx.label, target.label))
+            fail("{}: import_deps entry {} has no files".format(ctx.label, target.label), stack_trace = False)
         root = files[0].owner.repo_root
         name = root.rpartition("__")[2] if "__" in root else target.label.name.removesuffix(".files")
         deps_paths[name] = runfiles_path(root)

@@ -98,6 +98,11 @@ What the rules rely on, by release:
 | 9.0 | Strict action environment by default: compiles and tests don't see the host's `PATH` or `LD_LIBRARY_PATH`. |
 | 9.0 | `bazel coverage` writes one combined LCOV report by default (`bazel-out/_coverage/_coverage_report.dat`), with no `--combined_report` flag. |
 | 9.0 | Copying tree artifacts out of the sandbox is up to 80% faster. Every application compiles to one. |
+| 9.0 | Flag scopes. The Mix env, config and hub flags are `scope = "target"`, so exec-platform tools don't fork per app. The rules_elixir driver compiles once per workspace, not once per app and Mix env. |
+| 9.0 | The repo contents cache. Hex packages, git deps and Elixir are marked reproducible, so each is fetched and inspected once per machine, then shared by every workspace. It lives under `--repository_cache`, and `--experimental_remote_repo_contents_cache` shares it through a remote cache. |
+| 9.0 | `repository_ctx.execute` can unset variables. The package inspector runs without the shell's `ERL_*`, `MIX_*` and `HEX_*`, and git without `GIT_DIR`. |
+| 9.0 | A missing toolchain fails with what to fix: register `@elixir_toolchains//:all`, or add the platform's OTP checksum. |
+| 9.0.1 | `fail(stack_trace = False)`. Mistakes in `MODULE.bazel`, `BUILD` files or `mix.lock` fail with the message alone, not a Starlark stack trace. `--force_starlark_stack_trace` brings it back. |
 | 9.2 | A Bazel 9 regression that made tests with large runfiles burn CPU is fixed. A BEAM test's runfiles hold OTP and every dep. |
 | 9.2 | External repos are no longer refetched under the hermetic Linux sandbox. Changing an environment variable no longer reloads them. A Hex hub is one repo per package. |
 | 9.3 | `REPO.bazel`'s `ignore_directories()` ignores plain names like `_build`. Before 9.3, only patterns starting with a wildcard worked. |

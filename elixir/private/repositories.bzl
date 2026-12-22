@@ -99,6 +99,12 @@ def _otp_archive_impl(rctx):
         repr(version.split(".")[0]),
     ))
 
+    # Not marked reproducible (repo_metadata), though every input is pinned:
+    # Install writes this directory's absolute path into bin/start, and the
+    # vendored libraries are absolute symlinks into it. Shared through the
+    # repo contents cache, they would point into whichever output base
+    # fetched it first.
+
 _OTP_BUILD = """\
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
@@ -204,6 +210,7 @@ filegroup(
     for app in ["elixir", "eex", "logger", "ex_unit", "iex", "mix"]
 ]
 """)
+    return rctx.repo_metadata(reproducible = True)
 
 elixir_archive = repository_rule(
     implementation = _elixir_archive_impl,
@@ -298,22 +305,37 @@ def host_platform(os):
     """
     plat = "{}_{}".format(_HOST_OS.get(os.name.lower()), _HOST_ARCH.get(os.arch))
     if plat not in PLATFORMS:
-        fail("rules_elixir: no prebuilt OTP for this host ({}/{}); there is one for {}".format(
-            os.name,
-            os.arch,
-            ", ".join(PLATFORMS.keys()),
-        ))
+        fail(
+            "rules_elixir: no prebuilt OTP for this host ({}/{}); there is one for {}".format(
+                os.name,
+                os.arch,
+                ", ".join(PLATFORMS.keys()),
+            ),
+            stack_trace = False,
+        )
     return plat
 
 def _beam_toolchains_impl(rctx):
     lines = [
-        'load("@rules_elixir//elixir/private:toolchain.bzl", "beam_runtime", "beam_toolchain")',
+        'load("@rules_elixir//elixir/private:toolchain.bzl", "beam_driver", "beam_runtime", "beam_toolchain")',
         "",
         'package(default_visibility = ["//visibility:public"])',
         "",
     ]
     for plat, otp_repo in rctx.attr.otp_repos.items():
         lines.append("""\
+# Runs this platform's erl, so it executes on this platform.
+beam_driver(
+    name = "driver_{plat}",
+    otp = "@{otp}//:otp",
+    erl = "@{otp}//:bin/erl",
+    boot = "@{otp}//:bin/no_dot_erlang.boot",
+    elixir = "@{ex}//:all",
+    elixir_version_file = "@{ex}//:VERSION",
+    locale = "{locale}",
+    exec_compatible_with = {constraints},
+)
+
 beam_toolchain(
     name = "beam_{plat}",
     otp = "@{otp}//:otp",
@@ -325,6 +347,7 @@ beam_toolchain(
     locale = "{locale}",
     otp_version = "{otp_version}",
     elixir_version = "{ex_version}",
+    driver = ":driver_{plat}",
 )
 
 toolchain(

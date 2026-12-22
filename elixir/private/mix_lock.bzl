@@ -87,7 +87,7 @@ def _tokenize(s):
             else:
                 toks.append(("value", word))
         else:
-            fail("mix.lock: unexpected character {} at offset {}".format(repr(c), i))
+            fail("mix.lock: unexpected character {} at offset {}".format(repr(c), i), stack_trace = False)
     return toks
 
 def _read_string(s, i):
@@ -96,7 +96,7 @@ def _read_string(s, i):
     n = len(s)
     for _ in range(n):
         if i >= n:
-            fail("mix.lock: unterminated string")
+            fail("mix.lock: unterminated string", stack_trace = False)
         c = s[i]
         if c == "\\" and i + 1 < n:
             out.append(s[i + 1])
@@ -106,7 +106,7 @@ def _read_string(s, i):
         else:
             out.append(c)
             i += 1
-    fail("mix.lock: unterminated string")
+    fail("mix.lock: unterminated string", stack_trace = False)
 
 def _add(frame, value):
     if frame["key"] != None:
@@ -137,7 +137,7 @@ def parse_mix_lock(content):
         else:
             _add(stack[-1], val)
     if len(stack) != 1 or len(stack[0]["items"]) != 1:
-        fail("mix.lock: unbalanced input")
+        fail("mix.lock: unbalanced input", stack_trace = False)
     return stack[0]["items"][0]
 
 def lock_entries(content):
@@ -180,5 +180,5 @@ def lock_entries(content):
                 opts = t[3] if len(t) > 3 and type(t[3]) == "dict" else {},
             )
         else:
-            fail("mix.lock: unsupported dependency kind {} for {}".format(t[0], name))
+            fail("mix.lock: unsupported dependency kind {} for {}".format(t[0], name), stack_trace = False)
     return entries

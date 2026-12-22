@@ -1,6 +1,10 @@
 # Inspects a fetched package and prints what its BUILD file needs, as JSON.
 #
-#   erl ... -s elixir start_cli -extra inspect.exs <package_dir> <out.json>
+#   erl ... -s elixir start_cli -extra inspect.exs <package_dir> <out.json> <build_tools> <app>
+#
+# <build_tools> is the lock entry's, comma-separated; <app> is its name, for a
+# rebar3 package that names itself nowhere else. Nothing here depends on where
+# the package was fetched: the repository is cached for other workspaces.
 #
 # Runs inside a repository rule with the host BEAM toolchain. For Mix projects
 # the package's own mix.exs is evaluated (Mix started, MIX_ENV=prod — deps are
@@ -9,11 +13,8 @@
 # task runs. For rebar3 projects rebar.config (and rebar.config.script) is
 # consulted the way rebar3 does.
 
-{dir, out, lock_tools} =
-  case System.argv() do
-    [dir, out] -> {dir, out, []}
-    [dir, out, tools] -> {dir, out, String.split(tools, ",", trim: true)}
-  end
+[dir, out, tools, lock_app] = System.argv()
+lock_tools = String.split(tools, ",", trim: true)
 
 File.cd!(dir)
 
@@ -151,7 +152,7 @@ info =
       app =
         case app_src && :file.consult(String.to_charlist(app_src)) do
           {:ok, [{:application, app, _}]} -> Atom.to_string(app)
-          _ -> to_string(hex_meta["app"] || Path.basename(File.cwd!()))
+          _ -> to_string(hex_meta["app"] || lock_app)
         end
 
       native =
