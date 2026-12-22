@@ -357,7 +357,7 @@ elixir_format_test = rule(
 
     elixir_format_test(
         name = "format",
-        srcs = glob(["*.exs", "config/**", "lib/**", "test/**"]),   # *.exs has .formatter.exs
+        srcs = [".formatter.exs"] + glob(["*.exs", "config/**", "lib/**", "test/**"]),
         import_deps = ["@shop_deps//:ecto.files", "@shop_deps//:phoenix.files"],
         plugins = ["@shop_deps//:phoenix_live_view"],   # Phoenix.LiveView.HTMLFormatter
         mix_exs = "mix.exs",
@@ -365,6 +365,8 @@ elixir_format_test = rule(
 
 `srcs` must include every .formatter.exs (root and subdirectories) and the
 files its :inputs cover; files the inputs cover but srcs omit are not checked.
+Name the .formatter.exs files explicitly: Bazel's glob only matches a file
+starting with "." when the pattern does too, so `*.exs` and `**` skip them.
 `config` is loaded (for MIX_ENV=dev) before formatting, as Mix loads it before
 any task: plugins such as Spark.Formatter are configured there. `config` and
 `hub` also pick the configuration the plugin apps compile in (set them as on

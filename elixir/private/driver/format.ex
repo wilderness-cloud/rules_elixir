@@ -35,8 +35,19 @@ defmodule RulesElixir.Format do
 
     root = rooted(spec["project_dir"])
     File.cd!(root)
-    dot_formatter = Path.join(root, ".formatter.exs")
 
+    if File.regular?(".formatter.exs") do
+      check(spec, root)
+    else
+      {:error,
+       "#{spec["project_dir"]}/.formatter.exs is not in srcs. Bazel's glob only matches a " <>
+         ~s(file starting with "." when the pattern does too, so "*.exs" misses it: list ) <>
+         ~s(".formatter.exs" in srcs, and each subdirectory's.)}
+    end
+  end
+
+  defp check(spec, root) do
+    dot_formatter = Path.join(root, ".formatter.exs")
     deps_paths = Map.new(spec["deps_paths"] || %{}, fn {dep, dir} -> {String.to_atom(dep), rooted(dir)} end)
     opts = [root: root, dot_formatter: dot_formatter, deps_paths: deps_paths, plugin_loader: & &1]
 

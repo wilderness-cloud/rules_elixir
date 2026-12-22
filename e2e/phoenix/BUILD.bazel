@@ -89,7 +89,11 @@ elixir_test(
 elixir_format_test(
     name = "format",
     size = "small",
+    # The .formatter.exs files by name: Bazel's glob skips dotfiles unless
+    # the pattern starts with "." too.
     srcs = glob([
+        ".formatter.exs",
+        "priv/*/migrations/.formatter.exs",
         "*.exs",
         "config/**",
         "lib/**",

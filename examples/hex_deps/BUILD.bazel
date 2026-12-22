@@ -42,7 +42,7 @@ elixir_test(
 elixir_format_test(
     name = "format",
     size = "small",
-    srcs = glob([
+    srcs = [".formatter.exs"] + glob([
         "*.exs",
         "lib/**",
         "test/**",

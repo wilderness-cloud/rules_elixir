@@ -146,6 +146,12 @@ check "leaves nothing beside its output" test "$(ls "$s1/$(dirname "$out")")" = 
 check "output is byte-identical across sandboxes" diff -r "$s1/$out" "$s2/$out"
 # Both sandboxes share $work, so the diff alone wouldn't see it leak.
 check "no execroot path leaks into the beams" fails grep -rqF "$work" "$s1/$out/ebin"
+# Debug info holds struct defaults (Plug.Conn's %Unfetched{}); structs aren't
+# Enumerable, so the scrub must take maps apart without Enum.
+check "path scrub keeps structs intact, nested ones too" \
+  elixir -pa "$work/driver_ebin" -e '
+    dirty = %URI{path: "/s/1/execroot/_main/a.ex", query: %{k: %URI{host: ~c"/s/execroot/_main/b"}}}
+    %URI{path: "a.ex", query: %{k: %URI{host: ~c"b"}}} = RulesElixir.Reproducible.scrub(dirty)'
 check ".app records compile_env reads" grep -qF "compile_env" "$s1/$out/ebin/demo.app"
 check ".app lists runtime deps (jason)" grep -qF "jason" "$s1/$out/ebin/demo.app"
 check ".app leaves build-only deps out (esbuild)" fails grep -qF "esbuild" "$s1/$out/ebin/demo.app"
@@ -233,6 +239,9 @@ printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths
   "config": {"entry": "apps/demo/config/config.exs", "env": "dev"}}' >"$s3/format_config.json"
 check "loads the project's config first, as mix format does" \
   says "1 file(s) formatted" drive "$s3" format format_config.json
+rm "$s3/apps/demo/.formatter.exs"
+check "a .formatter.exs missing from srcs fails, saying how to add it" \
+  fails_saying '".formatter.exs" in srcs' drive "$s3" format format_config.json
 
 # ── lock ────────────────────────────────────────────────────────────────────
 echo "lock"

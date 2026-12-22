@@ -70,7 +70,11 @@ defmodule RulesElixir.Reproducible do
   def scrub(bin) when is_binary(bin), do: scrub_binary(bin)
   def scrub(list) when is_list(list), do: scrub_list(list)
   def scrub(tuple) when is_tuple(tuple), do: tuple |> Tuple.to_list() |> scrub_cons() |> List.to_tuple()
-  def scrub(map) when is_map(map), do: Map.new(map, fn {k, v} -> {scrub(k), scrub(v)} end)
+  # Structs are maps here (a struct's defaults sit in its debug info), but
+  # Enumerable isn't implemented for them, so take the map apart with :maps;
+  # :__struct__ survives the round trip.
+  def scrub(map) when is_map(map),
+    do: map |> :maps.to_list() |> scrub_cons() |> :maps.from_list()
   def scrub(other), do: other
 
   defp scrub_binary(<<"/", _::binary>> = bin) do

@@ -32,8 +32,10 @@ elixir_test(
 elixir_format_test(
     name = "format",
     size = "small",
-    srcs = glob([
-        "*.exs",  # .formatter.exs too: Bazel globs match dotfiles
+    # Named outright: Bazel's glob skips dotfiles unless the pattern starts
+    # with "." too, so "*.exs" doesn't match .formatter.exs.
+    srcs = [".formatter.exs"] + glob([
+        "*.exs",
         "lib/**",
         "test/**",
     ]),
