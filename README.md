@@ -1,7 +1,7 @@
 # rules_elixir
 
-First-class Elixir and Erlang for Bazel 9, on Linux and macOS 15+ (amd64 and
-arm64). Bazel compiles, tests and releases your apps itself: no action runs a
+First-class Elixir and Erlang for Bazel 9.3 and later, on Linux and macOS 15+
+(amd64 and arm64). Bazel compiles, tests and releases your apps itself: no action runs a
 Mix task. `mix.exs` and `mix.lock` stay the source of truth for dependencies,
 and `iex -S mix` / `mix phx.server` still work for development.
 
@@ -78,6 +78,33 @@ elixir_release(
 `bazel test //...` runs ExUnit; `bazel run //:release -- start` runs the
 release, as `_build/prod/rel/hello/bin/hello start` would.
 
+If you also run Mix in the same tree, keep its output out of Bazel's view with
+a `REPO.bazel`:
+
+```starlark
+ignore_directories(["_build", "deps"])
+```
+
+## Bazel version
+
+rules_elixir needs **Bazel 9.3.0 or later** (`bazel_compatibility` in
+`MODULE.bazel`). Pin it in `.bazelversion`. This repository pins 9.3.3, and CI
+also tests 9.3.0.
+
+What the rules rely on, by release:
+
+| Since | What it gives an Elixir build |
+|---|---|
+| 9.0 | Strict action environment by default: compiles and tests don't see the host's `PATH` or `LD_LIBRARY_PATH`. |
+| 9.0 | `bazel coverage` writes one combined LCOV report by default (`bazel-out/_coverage/_coverage_report.dat`), with no `--combined_report` flag. |
+| 9.0 | Copying tree artifacts out of the sandbox is up to 80% faster. Every application compiles to one. |
+| 9.2 | A Bazel 9 regression that made tests with large runfiles burn CPU is fixed. A BEAM test's runfiles hold OTP and every dep. |
+| 9.2 | External repos are no longer refetched under the hermetic Linux sandbox. Changing an environment variable no longer reloads them. A Hex hub is one repo per package. |
+| 9.3 | `REPO.bazel`'s `ignore_directories()` ignores plain names like `_build`. Before 9.3, only patterns starting with a wildcard worked. |
+| 9.3 | `Label.repo_root`, which the rules use. `Label.workspace_root` is deprecated and headed behind a flag. |
+| 9.3 | Test targets build for a platform no executor matches. `bazel build --platforms=@rules_elixir//elixir/platforms:linux_arm64_platform //...` cross-builds tests too. They run only where the platform matches. |
+| 9.3.2 | An occasional hang while fetching external repos is fixed. Hex hubs, with one repo per package, make that hang more likely, so prefer 9.3.2 or later. |
+
 ## Examples and end-to-end apps
 
 [`examples/`](examples) is one workspace with a package per feature: a
@@ -138,7 +165,8 @@ under [`elixir/test`](elixir/test)), `examples/` and every `e2e/*`. A
 workspace's `test.sh`, if it has one, runs next, for what a test target can't
 check from inside the sandbox: booting a release, coverage reports and
 cross-builds. Linux runs on every change. macOS runs on a branch whose name
-contains `macos`, or on request from the Actions tab.
+contains `macos`, or on request from the Actions tab. The root and `e2e/smoke`
+also run on the minimum Bazel, 9.3.0.
 
 `tests/driver/run.sh` exercises the driver (the Elixir program behind every
 action and test) without Bazel, in under 30s. It compiles the driver with

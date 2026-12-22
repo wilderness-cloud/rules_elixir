@@ -23,7 +23,7 @@ half of the conventional `test` alias), and results are reported as JUnit XML.
 --instrumentation_filter selects are cover-compiled from their debug info
 before the app starts, mix.exs `test_coverage: [ignore_modules: ...]` is
 honoured, and line counts are written as LCOV for Bazel's merger (one
-combined report with --combined_report=lcov).
+combined LCOV report, Bazel's default since 9.0).
 
     elixir_run_test(
         name = "boundaries",
@@ -236,7 +236,7 @@ def _elixir_format_test_impl(ctx):
         files = target.files.to_list()
         if not files:
             fail("{}: import_deps entry {} has no files".format(ctx.label, target.label))
-        root = files[0].owner.workspace_root
+        root = files[0].owner.repo_root
         name = root.rpartition("__")[2] if "__" in root else target.label.name.removesuffix(".files")
         deps_paths[name] = runfiles_path(root)
 

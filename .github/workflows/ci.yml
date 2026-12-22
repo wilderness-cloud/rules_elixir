@@ -6,6 +6,7 @@
 #            e2e/*        whole projects as users have them (smoke, phoenix, ash)
 #          Linux always. macOS on branches named *macos*, or when dispatched
 #          with macos ticked: its runner minutes cost ten times as much.
+# floor    the same, on the minimum Bazel, for the root and e2e/smoke
 # ci       one stable check for branch protection, whatever the matrix holds
 name: CI
 
@@ -99,10 +100,42 @@ jobs:
         if: hashFiles(format('{0}/test.sh', matrix.workspace.path)) != ''
         run: ./test.sh
 
+  # The minimum Bazel (MODULE.bazel's bazel_compatibility), on the unit tests
+  # and the quick start. The workspaces' .bazelversion pins a newer patch.
+  floor:
+    name: ${{ matrix.workspace.path }} (Bazel 9.3.0, the minimum)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace:
+          - { path: ".", key: rules }
+          - { path: e2e/smoke, key: e2e-smoke }
+    env:
+      USE_BAZEL_VERSION: "9.3.0"
+    defaults:
+      run:
+        working-directory: ${{ matrix.workspace.path }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: bazel-contrib/setup-bazel@e1614ab8b64f375e8e1d6885bc7d47f72e8bd0b1 # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ matrix.workspace.key }}-floor
+          repository-cache: true
+          module-root: ${{ matrix.workspace.path }}
+      - name: bazel test //...
+        run: |
+          bazel version | grep -F "Build label: $USE_BAZEL_VERSION"
+          bazel test --config=ci //...
+      - name: test.sh
+        if: hashFiles(format('{0}/test.sh', matrix.workspace.path)) != ''
+        run: ./test.sh
+
   ci:
     name: ci
     if: always()
-    needs: [lint, driver, test]
+    needs: [lint, driver, test, floor]
     runs-on: ubuntu-latest
     steps:
       - env:

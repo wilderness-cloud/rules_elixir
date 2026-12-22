@@ -44,7 +44,7 @@ def _pkg_relative(f, package):
 def _repo_dir(files):
     for f in files:
         owner = f.owner
-        parts = [p for p in [owner.workspace_root, owner.package] if p]
+        parts = [p for p in [owner.repo_root, owner.package] if p]
         return "/".join(parts) if parts else "."
     return None
 

@@ -13,9 +13,6 @@ common --enable_platform_specific_config
 # Full logs for failing tests.
 test --test_output=errors
 
-# Keep the host environment out of actions.
-build --incompatible_strict_action_env
-
 # Report every independent error in one run.
 build --keep_going
 

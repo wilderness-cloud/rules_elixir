@@ -40,12 +40,12 @@ app_transition = transition(
 
 def package_dir(label):
     """The execroot-relative directory of a label's package."""
-    parts = [p for p in [label.workspace_root, label.package] if p]
+    parts = [p for p in [label.repo_root, label.package] if p]
     return "/".join(parts) if parts else "."
 
 def package_short_dir(label):
     """The runfiles-relative directory of a label's package."""
-    root = label.workspace_root
+    root = label.repo_root
     if root.startswith("external/"):
         root = "../" + root[len("external/"):]
     parts = [p for p in [root, label.package] if p]

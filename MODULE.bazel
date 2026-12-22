@@ -24,8 +24,10 @@ Mix.Release's boot/sys.config builders) are used as plain libraries.
 module(
     name = "rules_elixir",
     version = "0.0.0",
-    # The only Bazel it is tested on (CI); REPO.bazel's ignore_directories needs 8+.
-    bazel_compatibility = [">=9.0.0"],
+    # The minimum. CI tests it (the `floor` job) and the .bazelversion this
+    # repository pins. The README's "Bazel version" section says what each
+    # 9.x release brought that rules_elixir relies on.
+    bazel_compatibility = [">=9.3.0"],
 )
 
 bazel_dep(name = "platforms", version = "1.1.0")

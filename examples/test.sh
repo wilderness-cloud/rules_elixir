@@ -4,7 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-bazel coverage --config=ci --combined_report=lcov //simple:test //erlang:test
+# The combined LCOV report is Bazel's default since 9.0.
+bazel coverage --config=ci //simple:test //erlang:test
 report="$(bazel info --config=ci output_path)/_coverage/_coverage_report.dat"
 [[ -s "$report" ]] || { echo "FAIL: no combined report at $report" >&2; exit 1; }
 
