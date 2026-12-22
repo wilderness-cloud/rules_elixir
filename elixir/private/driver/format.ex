@@ -13,7 +13,9 @@ defmodule RulesElixir.Format do
       on the code path, compiled by Bazel, so nothing is compiled here;
 
   and `dot_formatter:` as an absolute path, which also keeps Mix from
-  writing its formatter manifest into the read-only runfiles. Sub-directory
+  writing its formatter manifest into the read-only runfiles. The project's
+  config is loaded first (MIX_ENV=dev), as Mix loads it before any task, so
+  plugins configured there (`config :spark, :formatter`) behave. Sub-directory
   `.formatter.exs` files (`subdirectories:`), sigil and extension plugins all
   resolve as under `mix format`.
 
@@ -28,6 +30,8 @@ defmodule RulesElixir.Format do
     ebins = add_code_paths(rooted_all(spec["code_paths"]))
     load_apps(ebins)
     start_mix("dev", rooted(spec["mix_exs"]), nil)
+    # Mix runs `loadconfig` before every task; formatter plugins read it.
+    load_config(spec["config"] && Map.update(spec["config"], "entry", nil, &rooted/1))
 
     root = rooted(spec["project_dir"])
     File.cd!(root)

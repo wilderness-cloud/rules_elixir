@@ -169,6 +169,9 @@ def _beam_test(ctx, command, lib_dirs, spec, interactive = False):
         "consolidated": consolidated.short_path,
         "code_paths": [d.short_path + "/ebin" for d in lib_dirs.to_list()],
         "config": {"entry": config.entry.short_path, "env": env} if config.entry else None,
+        # `mix test`, `mix run` and `iex -S mix` all load config/runtime.exs
+        # (mix app.config) after the compile-time config.
+        "runtime_config": config.runtime.short_path if config.runtime else None,
         "mix_exs": ctx.file.mix_exs.short_path if ctx.file.mix_exs else None,
         "env_vars": ctx.attr.env,
     }
@@ -217,11 +220,8 @@ def _elixir_run_test_impl(ctx):
     return [default]
 
 def _elixir_iex_impl(ctx):
-    config = ctx.attr._config[ElixirConfigInfo]
     default = _beam_test(ctx, "iex", _closure(ctx), {
         "start": ctx.attr.start,
-        # `iex -S mix` loads config/runtime.exs too.
-        "runtime_config": config.runtime.short_path if config.runtime else None,
     }, interactive = True)
     return [default]
 
@@ -240,17 +240,24 @@ def _elixir_format_test_impl(ctx):
         name = root.rpartition("__")[2] if "__" in root else target.label.name.removesuffix(".files")
         deps_paths[name] = runfiles_path(root)
 
+    # Mix loads the project's config before every task, `mix format` included
+    # (MIX_ENV=dev), and plugins read it: Spark.Formatter's section order and
+    # remove_parens? live under `config :spark, :formatter`.
+    config = ctx.attr.config[ElixirConfigInfo] if ctx.attr.config else None
+
     spec_file = ctx.actions.declare_file(ctx.label.name + ".format.json")
     ctx.actions.write(spec_file, json.encode({
         "project_dir": ctx.attr.project_dir or package_short_dir(ctx.label),
         "mix_exs": ctx.file.mix_exs.short_path if ctx.file.mix_exs else None,
         "code_paths": [d.short_path + "/ebin" for d in plugins.to_list()],
         "deps_paths": deps_paths,
+        "config": {"entry": config.entry.short_path, "env": "dev"} if config and config.entry else None,
     }))
     launcher = _write_launcher(ctx, tc, "format", spec_file)
     runfiles = ctx.runfiles(
         files = ctx.files.srcs + [spec_file] + ([ctx.file.mix_exs] if ctx.file.mix_exs else []),
-        transitive_files = depset(transitive = [plugins, beam_inputs(tc)] + [t.files for t in ctx.attr.import_deps]),
+        transitive_files = depset(transitive = [plugins, beam_inputs(tc)] + [t.files for t in ctx.attr.import_deps] +
+                                               ([config.files] if config else [])),
     )
     return [DefaultInfo(executable = launcher, runfiles = runfiles)]
 
@@ -358,8 +365,10 @@ elixir_format_test = rule(
 
 `srcs` must include every .formatter.exs (root and subdirectories) and the
 files its :inputs cover; files the inputs cover but srcs omit are not checked.
-`config`/`hub` only steer which configuration the plugin apps compile in
-(set them as on the app's test, to reuse that graph).""",
+`config` is loaded (for MIX_ENV=dev) before formatting, as Mix loads it before
+any task: plugins such as Spark.Formatter are configured there. `config` and
+`hub` also pick the configuration the plugin apps compile in (set them as on
+the app's test, to reuse that graph).""",
     attrs = {
         "srcs": attr.label_list(allow_files = True, doc = ".formatter.exs files and the sources they cover."),
         "import_deps": attr.label_list(allow_files = True, doc = "`@hub//:<pkg>.files` of each :import_deps package."),

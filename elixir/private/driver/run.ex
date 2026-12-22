@@ -42,13 +42,7 @@ defmodule RulesElixir.Run do
     env = spec["mix_env"] || "test"
     start_mix(env, rooted(spec["mix_exs"]), nil)
     load_config(spec["config"] && Map.update(spec["config"], "entry", nil, &rooted/1))
-
-    if runtime = rooted(spec["runtime_config"]) do
-      runtime
-      |> Config.Reader.read!(env: String.to_atom(env), target: :host)
-      |> Application.put_all_env(persistent: true)
-    end
-
+    load_runtime_config(rooted(spec["runtime_config"]), env)
     load_apps(ebins)
     File.cd!(rooted(spec["project_dir"]))
 

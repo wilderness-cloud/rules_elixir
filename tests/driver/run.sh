@@ -14,7 +14,8 @@
 #   test        ExUnit passes and fails as it should; tag filters; a broken
 #               test file fails; LCOV coverage with ignore_modules honoured
 #   run         elixir_run_test passes, and fails on Mix.raise
-#   format      elixir_format_test passes, and catches an unformatted file
+#   format      elixir_format_test passes, catches an unformatted file, and
+#               loads the project's config first
 #   lock        mix_lock_test passes, and catches an orphaned lock entry
 #   iex         elixir_iex opens a shell on the built app
 #
@@ -80,7 +81,8 @@ sandbox() {
   compile_spec '["esbuild"]' '[]' >"$root/compile_drift.json"
 
   local beam='"mix_env": "test", "consolidated": null, "code_paths": ["'"$out"'/ebin"],
-    "config": {"entry": "apps/demo/config/config.exs", "env": "test"}'
+    "config": {"entry": "apps/demo/config/config.exs", "env": "test"},
+    "runtime_config": "apps/demo/config/runtime.exs"'
   test_spec() { # test_spec <test_files>
     printf '{%s, %s, "test_files": %s, "test_helper": "apps/demo/test/test_helper.exs",
       "no_start": true, "ecto_repos": [], "allow_empty": false,
@@ -89,10 +91,10 @@ sandbox() {
   test_spec '["apps/demo/test/demo_test.exs"]' >"$root/test.json"
   test_spec '["apps/demo/test/demo_test.exs", "apps/demo/test/broken_test.exs"]' >"$root/test_broken.json"
 
-  printf '{%s, %s, "start": false, "expr": "{:ok, mods} = :application.get_key(:demo, :modules); 5 = length(mods); {:ok, toks, _} = :demo_lexer.string(~c\\"1 + 41\\"); {:ok, 42} = :demo_parser.parse(toks)"}' \
+  printf '{%s, %s, "start": false, "expr": "{:ok, mods} = :application.get_key(:demo, :modules); 5 = length(mods); {:ok, toks, _} = :demo_lexer.string(~c\\"1 + 41\\"); {:ok, 42} = :demo_parser.parse(toks); \\"local\\" = Application.fetch_env!(:demo, :region)"}' \
     "$common" "$beam" >"$root/run_ok.json"
   printf '{%s, %s, "start": false, "expr": "Mix.raise(\\"seam crossed\\")"}' "$common" "$beam" >"$root/run_bad.json"
-  printf '{%s, %s, "start": false, "runtime_config": null}' "$common" "$beam" >"$root/iex.json"
+  printf '{%s, %s, "start": false}' "$common" "$beam" >"$root/iex.json"
 
   printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths": [], "deps_paths": {}}' \
     >"$root/format.json"
@@ -222,6 +224,15 @@ echo "format"
 check "formatted project passes" drive "$s1" format format.json
 printf 'defmodule Ugly do\ndef x,do: 1\nend\n' >"$s2/apps/demo/lib/ugly.ex"
 check "an unformatted file fails, naming it" fails_saying "lib/ugly.ex" drive "$s2" format format.json
+# Mix loads config before any task, and formatter plugins read it (Spark's
+# section order). Here .formatter.exs itself reads it: 0 inputs unless loaded.
+s3="$(sandbox 3)"
+printf '[inputs: if(Application.get_env(:demo, :flag) == :on, do: ["lib/**/*.ex"], else: [])]\n' \
+  >"$s3/apps/demo/.formatter.exs"
+printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths": [], "deps_paths": {},
+  "config": {"entry": "apps/demo/config/config.exs", "env": "dev"}}' >"$s3/format_config.json"
+check "loads the project's config first, as mix format does" \
+  says "1 file(s) formatted" drive "$s3" format format_config.json
 
 # ── lock ────────────────────────────────────────────────────────────────────
 echo "lock"

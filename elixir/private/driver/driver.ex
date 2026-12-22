@@ -149,6 +149,18 @@ defmodule RulesElixir.Driver do
     Application.put_all_env(config, persistent: true)
   end
 
+  @doc """
+  Loads config/runtime.exs over the compile-time config, as `mix app.config`
+  (behind `mix test`, `mix run` and `iex -S mix`) does before starting apps.
+  """
+  def load_runtime_config(nil, _env), do: :ok
+
+  def load_runtime_config(path, env) do
+    path
+    |> Config.Reader.read!(env: String.to_atom(env), target: :host)
+    |> Application.put_all_env(persistent: true)
+  end
+
   @doc "Loads (without starting) every application whose .app is on the path."
   def load_apps(ebins) do
     for ebin <- ebins,
