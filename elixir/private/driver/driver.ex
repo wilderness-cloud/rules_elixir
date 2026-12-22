@@ -194,10 +194,15 @@ defmodule RulesElixir.Driver do
   When the package's own mix.exs is given it is evaluated and pushed, so
   `Mix.Project.config()` answers with the package's real configuration — the
   same context `mix deps.compile` would compile it in. No Mix *task* runs.
+
+  `parent_env` is the env of the project being built, when `env` is a
+  dependency's own: Mix compiles a dependency with `Mix.env()` set to its
+  `env:` option (`:prod` by default) but leaves the OS's MIX_ENV alone, so
+  the dependency sees the parent's there, as under `MIX_ENV=test mix test`.
   """
-  def start_mix(env, mix_exs, build_path) do
+  def start_mix(env, mix_exs, build_path, parent_env \\ nil) do
     if build_path, do: System.put_env("MIX_BUILD_PATH", build_path)
-    System.put_env("MIX_ENV", env)
+    System.put_env("MIX_ENV", parent_env || env)
     System.put_env("MIX_TARGET", "host")
     Mix.start()
     Mix.env(String.to_atom(env))

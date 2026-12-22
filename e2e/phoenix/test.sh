@@ -8,7 +8,8 @@
 #
 # And first, from analysis alone: the rules_elixir driver compiles once for
 # the whole workspace, though its apps build for prod (release), test (tests,
-# format) and dev (iex).
+# format) and dev (iex). Under the test build, Hex packages compile in :prod,
+# as Mix compiles dependencies, and the project's own app in test.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -20,6 +21,20 @@ if [[ "$drivers" != 1 ]]; then
   exit 1
 fi
 echo "ok    one driver compile for every configuration"
+
+# Each compile's spec, as "<app> <Mix.env()> <the project's env>".
+specs="$(bazel aquery --config=ci --include_file_write_contents --output=jsonproto \
+  'mnemonic("ElixirSpec", deps(//:test))' 2>/dev/null |
+  jq -r '.actions[].fileContents // empty | fromjson? | select(has("elixir_srcs")) | "\(.app) \(.mix_env) \(.parent_env)"' |
+  sort -u)"
+for want in "jason prod test" "shop test test"; do
+  grep -qxF "$want" <<<"$specs" || {
+    echo "$specs" >&2
+    echo "FAIL: no compile with <app> <mix_env> <parent_env> = $want" >&2
+    exit 1
+  }
+done
+echo "ok    under test, Hex packages compile in prod and the project's app in test"
 
 bazel build --config=ci //:release
 release="$(bazel cquery --config=ci --output=files //:release 2>/dev/null)"

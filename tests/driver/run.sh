@@ -7,7 +7,8 @@
 #
 #   compile     beams + .app; compile_env recorded; build-only deps kept out
 #               of the release; byte-identical output from two sandboxes;
-#               nothing left in the temp dir
+#               nothing left in the temp dir; a dependency compiles in its own
+#               Mix env under the parent's config
 #   strict_deps BUILD deps that disagree with mix.exs fail, with the fix
 #   project     the deps mix.exs declares, per env, as the hub's mix.bzl gets
 #               them (the repository rule's script, not the driver)
@@ -55,6 +56,7 @@ check "driver compiles with --warnings-as-errors" \
 
 # ── Fixture ─────────────────────────────────────────────────────────────────
 out="bazel-out/k8-fastbuild/bin/apps/demo/demo.beam/demo"
+dep_out="bazel-out/k8-fastbuild/bin/external/env_dep/env_dep.beam/env_dep"
 
 # sandbox <n>: a fake execroot (…/sandbox/<n>/execroot/_main) holding the demo
 # app at apps/demo plus every spec and the lock's graph.
@@ -79,6 +81,19 @@ sandbox() {
   }
   compile_spec '["jason"]' '["esbuild"]' >"$root/compile.json"
   compile_spec '["esbuild"]' '[]' >"$root/compile_drift.json"
+
+  # A Hex package under a project built for test, as beam_app's spec has it
+  # with dep_env = "prod".
+  mkdir -p "$root/deps"
+  cp -R "$here/env_dep" "$root/deps/env_dep"
+  printf '{"app": "env_dep", "version": "0.1.0", "language": "elixir", "project_dir": "deps/env_dep",
+    "out": "%s", "code_paths": [], "elixir_srcs": ["deps/env_dep/lib/env_dep.ex"], "erlang_srcs": [],
+    "leex_srcs": [], "yecc_srcs": [], "include_dirs": [], "app_src": null, "mix_exs": null,
+    "mix_env": "prod", "parent_env": "test", "erlc_opts_etf": "", "elixirc_opts_etf": "",
+    "app_spec_etf": "", "mod": "", "extra_applications": [], "included_applications": [],
+    "deps_apps": [], "build_deps_apps": [], "strict_deps": false, "optional_deps_apps": [],
+    "priv": [], "include_files": [], "config": {"entry": "deps/env_dep/config/config.exs", "env": "test"},
+    "warnings_as_errors": true, "mix_compilers": [], "env_vars": {}}' "$dep_out" >"$root/env_dep.json"
 
   local beam='"mix_env": "test", "consolidated": null, "code_paths": ["'"$out"'/ebin"],
     "config": {"entry": "apps/demo/config/config.exs", "env": "test"},
@@ -162,6 +177,11 @@ check ".app lists runtime deps (jason)" grep -qF "jason" "$s1/$out/ebin/demo.app
 check ".app leaves build-only deps out (esbuild)" fails grep -qF "esbuild" "$s1/$out/ebin/demo.app"
 check "BUILD deps drifting from mix.exs fail with the fix" \
   fails_saying "jason is a dependency in mix.exs but missing" drive "$s2" compile compile_drift.json
+check "compiles a dependency under a test project" drive "$s1" compile env_dep.json
+# As `MIX_ENV=test mix test` compiles it: Mix.env() is the dependency's own
+# (:prod), the MIX_ENV variable and the config are the project's.
+check "a dependency sees Mix.env() :prod, MIX_ENV=test and config_env() :test" \
+  elixir -pa "$s1/$dep_out/ebin" -e '{:prod, "test", :test} = EnvDep.seen()'
 
 # ── project ─────────────────────────────────────────────────────────────────
 echo "project"

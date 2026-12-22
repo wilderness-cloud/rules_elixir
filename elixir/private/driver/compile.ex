@@ -53,7 +53,7 @@ defmodule RulesElixir.Compile do
     # itself often reads files relative to it (VERSION, src/*.app.src).
     File.cd!(project_dir)
 
-    start_mix(spec["mix_env"] || "prod", mix_exs, build_path)
+    start_mix(spec["mix_env"] || "prod", mix_exs, build_path, spec["parent_env"])
     load_config(config)
     load_apps(ebins)
 

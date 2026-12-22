@@ -52,7 +52,7 @@ defmodule RulesElixir.Coverage do
 
   @doc "Writes the baseline LCOV of one app (an action; see the moduledoc)."
   def baseline(spec) do
-    start_mix(spec["mix_env"], rooted(spec["mix_exs"]), nil)
+    start_mix(spec["mix_env"], rooted(spec["mix_exs"]), nil, spec["parent_env"])
     modules = instrument([rooted(spec["ebin"])], spec["sources"])
     File.write!(rooted(spec["out"]), lcov(modules))
     :ok
