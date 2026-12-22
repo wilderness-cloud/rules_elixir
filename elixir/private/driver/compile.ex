@@ -192,8 +192,17 @@ defmodule RulesElixir.Compile do
   defp copy_tree(pairs, dest) do
     for [src, rel] <- pairs do
       target = Path.join(dest, rel)
-      File.mkdir_p!(Path.dirname(target))
-      File.cp!(rooted(src), target)
+      src = rooted(src)
+
+      if File.dir?(src) do
+        # A directory (a tree artifact) is merged into `rel`. The sandbox
+        # hands its files over as symlinks; copy what they point to.
+        File.mkdir_p!(target)
+        File.cp_r!(src, target, dereference_symlinks: true)
+      else
+        File.mkdir_p!(Path.dirname(target))
+        File.cp!(src, target)
+      end
     end
 
     :ok

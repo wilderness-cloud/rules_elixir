@@ -21,7 +21,7 @@ Given the lock's mix.exs, the hub also evaluates it once per Mix env
 
 load("//elixir/private:mix_project.bzl", "render_mix_bzl")
 load("//elixir/private:repositories.bzl", "PLATFORMS", "host_platform")
-load(":recipes.bzl", "MAKE_TRIPLES", "RECIPES", "RUSTLER_TRIPLES", "parse_checksum_file")
+load(":native.bzl", "MAKE_TRIPLES", "NATIVE_CHOICES", "RUSTLER_TRIPLES", "native_plan", "nif_make_build", "parse_checksum_file")
 
 _ELIXIR_APPS = ["elixir", "eex", "logger", "ex_unit", "iex", "mix"]
 
@@ -113,42 +113,26 @@ def _starlark_list(items):
         return "[]"
     return "[\n" + "".join(["        {},\n".format(repr(i)) for i in items]) + "    ]"
 
-def _apply_recipe(rctx):
-    """Provides a known package's native half (see recipes.bzl).
-
-    Precompiled artifacts are fetched for *every* platform the toolchain
-    declares (each by its pinned checksum) and selected at build time on the
-    target platform, so a linux_arm64 release built on an amd64 host, or on a
-    Mac, gets arm64 Linux NIFs.
-
-    Returns:
-        struct(build_append, priv, priv_by_platform, compile_env, compile_env_by_platform)
-    """
-    compile_env = dict(rctx.attr.compile_env)
-    recipe = RECIPES.get(rctx.attr.app)
-    if recipe == None or rctx.attr.build_file or rctx.attr.extra_priv:
-        return struct(build_append = "", priv = {}, priv_by_platform = {}, compile_env = compile_env, compile_env_by_platform = {})
-
-    version = rctx.attr.version
-    platforms = sorted(rctx.attr.erl.values())
-    build_append = [getattr(recipe, "build", "")]
-    priv_by_platform = {}
-    env_by_platform = {}
-
-    rp = getattr(recipe, "rustler_precompiled", None)
-    if rp:
-        sums = parse_checksum_file(rctx.read(rp.checksum_file))
+def _fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_by_platform):
+    """rustler_precompiled: puts each platform's artifact where it looks first."""
+    base_url = art.get("base_url")
+    if not base_url:
+        fail(
+            ("rules_elixir: {} uses rustler_precompiled, but its `use RustlerPrecompiled` base_url " +
+             "isn't a plain string and it links no GitHub repository. Give it a build_file or " +
+             "extra_priv with elixir.override(app = \"{}\", ...).").format(rctx.attr.app, rctx.attr.app),
+            stack_trace = False,
+        )
+    base_url = base_url.replace("{version}", version).rstrip("/")
+    for checksum_file in art["checksum_files"]:
+        sums = parse_checksum_file(rctx.read(checksum_file))
         for plat in platforms:
             triple = RUSTLER_TRIPLES[plat]
             files = [f for f in sums if "-" + triple + "." in f]
             if not files:
                 fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple), stack_trace = False)
             for f in files:
-                rctx.download(
-                    url = rp.url.format(version = version, file = f),
-                    output = "_rustler_precompiled/" + f,
-                    sha256 = sums[f],
-                )
+                rctx.download(url = base_url + "/" + f, output = "_rustler_precompiled/" + f, sha256 = sums[f])
 
             # rustler_precompiled's cross-compile override (the Nerves vars):
             # pick the target's artifact, not the build host's. Darwin triples
@@ -159,31 +143,67 @@ def _apply_recipe(rctx):
                 triple.split("-"),
             ))
 
-        # Relative to the package root — the compile action's working dir.
-        compile_env["RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH"] = "_rustler_precompiled"
+    # Relative to the package root — the compile action's working dir.
+    compile_env["RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH"] = "_rustler_precompiled"
 
-    mp = getattr(recipe, "make_precompiled", None)
-    if mp:
-        sums = parse_checksum_file(rctx.read(mp.checksum_file))
-        for plat in platforms:
-            triple = MAKE_TRIPLES[plat]
-            candidates = sorted([f for f in sums if "-" + triple + "-" in f])
-            if not candidates:
-                fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple), stack_trace = False)
+def _fetch_make_precompiled(rctx, art, platforms, build_append, priv_by_platform):
+    """cc_precompiler: unpacks each platform's artifact, chosen at build time."""
+    sums = parse_checksum_file(rctx.read(art["checksum_file"]))
+    url = art["url"]
+    for plat in platforms:
+        triple = MAKE_TRIPLES[plat]
+        candidates = sorted([f for f in sums if "-" + triple + "-" in f])
+        if not candidates:
+            fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple), stack_trace = False)
 
-            # Highest NIF version listed (all are <= what OTP 26+ loads).
-            f = candidates[-1]
-            rctx.download_and_extract(
-                url = mp.url.format(version = version, file = f),
-                sha256 = sums[f],
-                output = "_precompiled/" + plat,
-            )
-            build_append.append('filegroup(name = "precompiled_{p}", srcs = glob(["_precompiled/{p}/**"]))'.format(p = plat))
-            priv_by_platform[plat] = {":precompiled_" + plat: "."}
+        # Highest NIF version listed (all are <= what OTP 26+ loads).
+        f = candidates[-1]
+        rctx.download_and_extract(
+            url = url.replace("@{artefact_filename}", f) if "@{artefact_filename}" in url else url.rstrip("/") + "/" + f,
+            sha256 = sums[f],
+            output = "_precompiled/" + plat,
+        )
+        build_append.append('filegroup(name = "precompiled_{p}", srcs = glob(["_precompiled/{p}/**"]))'.format(p = plat))
+        priv_by_platform[plat] = {":precompiled_" + plat: "."}
+
+def _native(rctx, info):
+    """Provides the package's native half, in the shape native.bzl picks.
+
+    Precompiled artifacts are fetched for *every* platform the toolchain
+    declares (each by its pinned checksum) and selected at build time on the
+    target platform, so a linux_arm64 release built on an amd64 host, or on a
+    Mac, gets arm64 Linux NIFs.
+
+    Returns:
+        struct(load_stmt, build_append, priv, priv_by_platform, compile_env, compile_env_by_platform)
+    """
+    compile_env = dict(rctx.attr.compile_env)
+    build_append = []
+    priv = {}
+    priv_by_platform = {}
+    env_by_platform = {}
+    load_stmt = ""
+
+    # A build_file or extra_priv is the workspace providing it itself.
+    if not rctx.attr.build_file and not rctx.attr.extra_priv:
+        plan = native_plan(rctx.attr.app, info.get("native"), rctx.attr.native)
+        if plan.error:
+            fail(plan.error, stack_trace = False)
+        version = info.get("version") or rctx.attr.version
+        platforms = sorted(rctx.attr.erl.values())
+        for art in plan.precompiled:
+            if art["kind"] == "rustler":
+                _fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_by_platform)
+            else:
+                _fetch_make_precompiled(rctx, art, platforms, build_append, priv_by_platform)
+        if plan.make:
+            load_stmt, body, priv = nif_make_build(plan.make)
+            build_append.append(body)
 
     return struct(
-        build_append = "\n".join([b for b in build_append if b]),
-        priv = getattr(recipe, "priv", {}),
+        load_stmt = load_stmt,
+        build_append = "\n".join(build_append),
+        priv = priv,
         priv_by_platform = priv_by_platform,
         compile_env = compile_env,
         compile_env_by_platform = env_by_platform,
@@ -218,7 +238,7 @@ def _write_graph(rctx, deps, optional):
         "optional": sorted(optional),
     }))
 
-def _write_build(rctx, info, deps, build_deps, optional, recipe = None):
+def _write_build(rctx, info, deps, build_deps, optional, native):
     hub = rctx.attr.hub
     app = rctx.attr.app
     tool = info.get("build_tool")
@@ -259,16 +279,13 @@ alias(
 
     rule = "elixir_app" if tool == "mix" else "erlang_app"
     extra_priv = {str(k): v for k, v in rctx.attr.extra_priv.items()}
-    compile_env = dict(rctx.attr.compile_env)
-    priv_by_platform = {}
-    env_by_platform = {}
-    if recipe:
-        extra_priv.update(recipe.priv)
-        compile_env = recipe.compile_env
-        priv_by_platform = recipe.priv_by_platform
-        env_by_platform = recipe.compile_env_by_platform
+    extra_priv.update(native.priv)
+    compile_env = native.compile_env
+    priv_by_platform = native.priv_by_platform
+    env_by_platform = native.compile_env_by_platform
     lines = header + [
         'load("@rules_elixir//elixir:defs.bzl", "{}")'.format(rule),
+    ] + ([native.load_stmt] if native.load_stmt else []) + [
         "",
         "{}(".format(rule),
         "    name = {},".format(repr(app)),
@@ -302,8 +319,8 @@ alias(
         ")",
         "",
     ]
-    if recipe and recipe.build_append:
-        lines.append(recipe.build_append)
+    if native.build_append:
+        lines.append(native.build_append)
     rctx.file("BUILD.bazel", "\n".join(lines))
 
 def _hex_package_impl(rctx):
@@ -320,7 +337,7 @@ def _hex_package_impl(rctx):
     _apply_patches(rctx)
 
     info = _inspect(rctx)
-    recipe = _apply_recipe(rctx)
+    native = _native(rctx, info)
     known = rctx.attr.known_apps
 
     # mix.lock says *which* deps a package has but not whether they are
@@ -334,7 +351,7 @@ def _hex_package_impl(rctx):
     build_deps = [d for d in lock_deps if d in build_only]
     optional = [d for d in rctx.attr.optional if d in deps]
     _write_graph(rctx, lock_deps, [d for d in rctx.attr.optional if d in lock_deps])
-    _write_build(rctx, info, deps, build_deps, optional, recipe)
+    _write_build(rctx, info, deps, build_deps, optional, native)
 
     # Its content follows from the attributes alone (every download is pinned
     # by checksum), so Bazel's repo contents cache keeps one copy for every
@@ -361,6 +378,7 @@ hex_package = repository_rule(
         "patches": attr.label_list(),
         "patch_strip": attr.int(default = 1),
         "compile_env": attr.string_dict(),
+        "native": attr.string(values = NATIVE_CHOICES, doc = "elixir.override(native = ...); see native.bzl."),
         "erl": attr.label_keyed_string_dict(mandatory = True),
         "elixir_version_file": attr.label(mandatory = True),
         "_inspect": attr.label(default = "//elixir/private/hex:inspect.exs"),
@@ -440,7 +458,7 @@ def _git_package_impl(rctx):
             build_deps.append(name)
         if d["optional"]:
             optional.append(name)
-    _write_build(rctx, info, deps, build_deps, optional)
+    _write_build(rctx, info, deps, build_deps, optional, _native(rctx, info))
 
     # Pinned to a full commit hash (checked above) or an archive checksum.
     return rctx.repo_metadata(reproducible = True)
@@ -462,6 +480,7 @@ git_package = repository_rule(
         "patches": attr.label_list(),
         "patch_strip": attr.int(default = 1),
         "compile_env": attr.string_dict(),
+        "native": attr.string(values = NATIVE_CHOICES, doc = "elixir.override(native = ...); see native.bzl."),
         "erl": attr.label_keyed_string_dict(mandatory = True),
         "elixir_version_file": attr.label(mandatory = True),
         "_inspect": attr.label(default = "//elixir/private/hex:inspect.exs"),

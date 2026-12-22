@@ -33,6 +33,134 @@ hex_meta =
     _ -> %{}
   end
 
+# What a Mix package's native half needs, for native.bzl's shapes: what it
+# publishes precompiled (pinned by a checksum file it ships), and how it
+# builds otherwise. Nothing here downloads or builds anything.
+github_releases = fn ->
+  links =
+    case hex_meta["links"] do
+      links when is_list(links) -> Enum.map(links, fn {_name, url} -> url end)
+      links when is_map(links) -> Map.values(links)
+      _ -> []
+    end
+
+  case Enum.find(links, &String.starts_with?(&1, "https://github.com/")) do
+    nil -> nil
+    url -> String.trim_trailing(url, "/") <> "/releases/download/v{version}"
+  end
+end
+
+# `use RustlerPrecompiled, base_url: ...` as a URL template: a literal, or one
+# interpolating the version (`"https://.../v#{version}"`, as packages write it).
+rustler_base_urls = fn ->
+  render = fn
+    url when is_binary(url) ->
+      url
+
+    {:<<>>, _, parts} ->
+      Enum.reduce_while(parts, "", fn
+        part, acc when is_binary(part) ->
+          {:cont, acc <> part}
+
+        {:"::", _, [{{:., _, [Kernel, :to_string]}, _, [expr]}, _]}, acc ->
+          if Macro.to_string(expr) =~ "version", do: {:cont, acc <> "{version}"}, else: {:halt, nil}
+
+        _, _ ->
+          {:halt, nil}
+      end)
+
+    _ ->
+      nil
+  end
+
+  collect = fn
+    {:use, _, [{:__aliases__, _, [:RustlerPrecompiled]}, opts]} = node, acc when is_list(opts) ->
+      {node, [render.(Keyword.get(opts, :base_url)) | acc]}
+
+    node, acc ->
+      {node, acc}
+  end
+
+  for file <- Path.wildcard("lib/**/*.ex"),
+      {:ok, ast} <- [Code.string_to_quoted(File.read!(file))],
+      {_, urls} <- [Macro.prewalk(ast, [], collect)],
+      url <- urls,
+      uniq: true,
+      do: url
+end
+
+mix_native = fn config, compilers ->
+  precompiled =
+    Enum.reject(
+      [
+        if(match?({:nif, CCPrecompiler}, config[:make_precompiler]) and
+             is_binary(config[:make_precompiler_url]) and File.regular?("checksum.exs"),
+           do: %{"kind" => "make", "url" => config[:make_precompiler_url], "checksum_file" => "checksum.exs"}
+        ),
+        case Path.wildcard("checksum-Elixir.*.exs") do
+          [] ->
+            nil
+
+          files ->
+            base_url =
+              case rustler_base_urls.() do
+                [url] when is_binary(url) -> url
+                _ -> github_releases.()
+              end
+
+            %{"kind" => "rustler", "checksum_files" => files, "base_url" => base_url}
+        end
+      ],
+      &is_nil/1
+    )
+
+  uses_rustler =
+    :rustler in compilers or
+      Enum.any?(Path.wildcard("lib/**/*.ex"), &(File.read!(&1) =~ ~r/\buse Rustler\b(?!Precompiled)/))
+
+  source =
+    cond do
+      :elixir_make in compilers ->
+        # A make_env function may call into the package's deps (lazy_html's
+        # asks Fine for its include dir), which aren't loaded here. That only
+        # matters if this Makefile is what Bazel ends up running.
+        env =
+          case config[:make_env] do
+            nil ->
+              %{}
+
+            fun when is_function(fun, 0) ->
+              try do
+                fun.()
+              rescue
+                _ -> :unresolved
+              catch
+                _, _ -> :unresolved
+              end
+
+            env ->
+              env
+          end
+
+        %{
+          "kind" => "make",
+          "makefile" => (if config[:make_makefile] in [nil, :default], do: "Makefile", else: config[:make_makefile]),
+          "targets" => config[:make_targets] || [],
+          "cwd" => config[:make_cwd] || ".",
+          "env" => if(env != :unresolved, do: Map.new(env, fn {k, v} -> {to_string(k), to_string(v)} end)),
+          "env_resolved" => env != :unresolved
+        }
+
+      uses_rustler ->
+        %{"kind" => "cargo"}
+
+      true ->
+        nil
+    end
+
+  if precompiled != [] or source, do: %{"precompiled" => precompiled, "source" => source}
+end
+
 # A Hex lock entry lists the package's build tools; Mix prefers mix, then
 # rebar3, then make — *among those listed* (telemetry ships a mix.exs but is
 # published as rebar3-only, and Mix builds it with rebar3). Git deps have no
@@ -105,7 +233,7 @@ info =
         "elixirc_opts_etf" => etf.(config[:elixirc_options] || []),
         "app_spec_etf" => etf.(application),
         "compilers" => Enum.map(compilers, &to_string/1),
-        "native" => Enum.any?(compilers, &(&1 in [:elixir_make, :rustler, :make])),
+        "native" => mix_native.(config, compilers),
         "deps" => deps,
         "mix_exs" => "mix.exs",
         "app_src" => nil
@@ -176,7 +304,7 @@ info =
         "elixirc_opts_etf" => "",
         "app_spec_etf" => "",
         "compilers" => [],
-        "native" => native,
+        "native" => if(native, do: %{"precompiled" => [], "source" => %{"kind" => "rebar3"}}),
         "deps" =>
           for dep <- (case List.keyfind(config, :deps, 0) do
                         {:deps, ds} -> ds

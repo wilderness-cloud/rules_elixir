@@ -12,8 +12,8 @@
         lockfile = "//apps/shop:mix.lock",
         mix_exs = "//apps/shop:mix.exs",
     )
-    elixir.override(lock = "shop_deps", app = "argon2_elixir",
-                    extra_priv = {"//third_party/argon2:nif": "argon2_nif.so"})
+    # Build exqlite's NIF from source rather than fetch its precompiled one.
+    elixir.override(lock = "shop_deps", app = "exqlite", native = "source")
     use_repo(elixir, "elixir_toolchains", "shop_deps")
     register_toolchains("@elixir_toolchains//:all")
 
@@ -23,7 +23,8 @@ OTP/Elixir to inspect its mix.exs, and how it names its sibling deps.
 """
 
 load("//elixir/private:mix_lock.bzl", "lock_entries")
-load("//elixir/private:repositories.bzl", "PLATFORMS", "beam_toolchains", "elixir_archive", "otp_archive")
+load("//elixir/private:repositories.bzl", "PLATFORMS", "beam_toolchains", "elixir_archive", "make_tool", "otp_archive")
+load("//elixir/private/hex:native.bzl", "NATIVE_CHOICES")
 load("//elixir/private/hex:repositories.bzl", "deps_hub", "git_package", "hex_hub", "hex_package")
 
 _toolchain = tag_class(attrs = {
@@ -51,7 +52,12 @@ _lock = tag_class(attrs = {
 _override = tag_class(attrs = {
     "lock": attr.string(mandatory = True, doc = "Hub name; '*' applies to every hub."),
     "app": attr.string(mandatory = True),
-    "extra_priv": attr.label_keyed_string_dict(doc = "Generated priv content: label → path under priv/."),
+    "native": attr.string(values = NATIVE_CHOICES, doc = (
+        "How a package's NIF is provided. By default its precompiled artifacts when it " +
+        "publishes them (as Mix does), else its Makefile, run with Bazel's C toolchain. " +
+        "\"precompiled\" or \"source\" insists on one; \"skip\" provides none."
+    )),
+    "extra_priv": attr.label_keyed_string_dict(doc = "Generated priv content: label → path under priv/. Replaces the NIF rules_elixir would provide."),
     "extra_deps": attr.label_list(doc = "Extra ErlangAppInfo deps."),
     "build_file": attr.label(doc = "Replace the generated BUILD body."),
     "patches": attr.label_list(),
@@ -77,12 +83,17 @@ def _elixir_impl(mctx):
         fail("rules_elixir: declare elixir.toolchain(...) in the root module", stack_trace = False)
 
     otp_repos = {}
+    make_repos = {}
     erl_labels = {}
     for plat, sha in toolchain.otp_sha256.items():
         if plat not in PLATFORMS:
             fail("rules_elixir: unknown platform {} (known: {})".format(plat, PLATFORMS.keys()), stack_trace = False)
         name = _otp_repo(toolchain.otp_version, plat)
         p = PLATFORMS[plat]
+
+        # Fetched only where a package's Makefile runs (nif_make).
+        make_repos[plat] = "elixir_make_" + plat
+        make_tool(name = make_repos[plat], urls = p.make_urls, sha256 = p.make_sha256)
         otp_archive(
             name = name,
             version = toolchain.otp_version,
@@ -112,6 +123,7 @@ def _elixir_impl(mctx):
     beam_toolchains(
         name = "elixir_toolchains",
         otp_repos = otp_repos,
+        make_repos = make_repos,
         elixir_repo = elixir_repo,
         otp_version = toolchain.otp_version,
         elixir_version = toolchain.elixir_version,
@@ -149,6 +161,7 @@ def _elixir_impl(mctx):
                         patches = o.patches,
                         patch_strip = o.patch_strip,
                         compile_env = o.compile_env,
+                        native = o.native,
                     )
                 if e.kind == "hex":
                     if e.repo != "hexpm":

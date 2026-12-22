@@ -111,7 +111,7 @@ wrote it.
 | Workspace | What it proves |
 |---|---|
 | [`e2e/smoke`](e2e/smoke) | The quick start above, verbatim |
-| [`e2e/phoenix`](e2e/phoenix) | Stock `mix phx.new --database sqlite3` (1.8): tests, format and lock checks, esbuild/Tailwind/daisyUI assets, `phx.digest`, a release that boots and serves them, an arm64 cross-build with the exqlite NIF from zig |
+| [`e2e/phoenix`](e2e/phoenix) | Stock `mix phx.new --database sqlite3` (1.8): tests, format and lock checks, esbuild/Tailwind/daisyUI assets, `phx.digest`, a release that boots and serves them, an arm64 cross-build with exqlite's precompiled arm64 NIF |
 | [`e2e/ash`](e2e/ash) | `mix igniter.new --install ash,ash_postgres` with a generated resource and migrations, tested against a Postgres that each test run starts on a port of its own (`test_service`) |
 
 ## API
@@ -121,7 +121,7 @@ wrote it.
 | `elixir.toolchain` | Prebuilt OTP (builds.hex.pm on Linux, erlef/otp_builds on macOS 15+) and precompiled Elixir, pinned and relocatable. Registers two toolchain types: `toolchain_type` (compiles, resolved against the exec platform) and `runtime_toolchain_type` (the OTP a release ships, resolved against the target, so arm64 releases build on amd64) |
 | `elixir.lock` | A `mix.lock` → `@<name>` hub of Hex/git package repos, BUILD files generated from each package's mix.exs/rebar.config |
 | `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_project()`, the project's config, app, test, format, lock, iex and (on request) release targets from mix.exs and .formatter.exs; and `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, for hand-written targets |
-| `elixir.override` | Per-package: `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps` |
+| `elixir.override` | Per-package: `native` (`"precompiled"`, `"source"` or `"skip"`), `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps` |
 | `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs`. `dep_env` compiles it as Mix compiles a dependency: `Mix.env()` is `:prod` (or the dep's `env:`) under the project's config. Generated Hex and git packages set it; a path dep's BUILD file can |
 | `elixir_config` | `config/*.exs` as compile-time config |
 | `elixir_test` | ExUnit as a Bazel test (JUnit XML, sharding, `--test_filter`, services, Ecto setup); `bazel coverage` writes LCOV (cover-compiled from debug info, `test_coverage[:ignore_modules]` honoured) |
@@ -147,8 +147,19 @@ wrote it.
   libraries: `Config.Reader`, `Mix.Project` state for compile-time callers,
   the custom-compiler protocol (`after_compiler`), and `Mix.Release`'s
   assembly functions. `deps.get`, `compile` and `release` never run.
+- **NIFs by shape, not by package.** A package can't fetch or build its NIF
+  while it compiles, so rules_elixir reads what it declares and provides the
+  NIF itself. By default that's the artifact the package publishes for the
+  target platform (cc_precompiler, rustler_precompiled), pinned by the
+  checksum file it ships, as Mix fetches by default. A package that publishes
+  none has its own Makefile run (elixir_make), with the workspace's C
+  toolchain and a pinned GNU make. Anything else (cargo, rebar3 port hooks)
+  fails at fetch time, naming the package and the override that fixes it.
+  `elixir.override(native = "source")` builds a NIF from source even when
+  one is published. See [`examples/nifs`](examples/nifs/BUILD.bazel).
 - **No host leakage.** Actions get no HOME, no `~/.mix`, no Hex cache and no
-  host OpenSSL. Everything they read is a declared input.
+  host OpenSSL. Everything they read is a declared input. (One exception: on
+  macOS, Makefiles run with Xcode's `make`, as Apple publishes none to pin.)
 
 ## Testing the rules
 

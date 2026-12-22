@@ -238,6 +238,10 @@ _LIBSSL_VERSION = "3.0.13-0ubuntu3.16"
 # libtinfo: noble's libtinfo6 (ncurses), which beam.smp links.
 _LIBTINFO_VERSION = "6.4+20240113-1ubuntu2"
 
+# make: noble's GNU make, which runs a package's Makefile (nif_make) on a Linux
+# exec platform. It needs only glibc, as the OTP builds do.
+_MAKE_VERSION = "4.3-4.1build2"
+
 def _macos(arch, cpu):
     return struct(
         otp_url = "https://github.com/erlef/otp_builds/releases/download/OTP-{version}/otp-" + arch + "-apple-darwin.tar.gz",
@@ -250,6 +254,9 @@ def _macos(arch, cpu):
         libssl_urls = [],
         libtinfo_sha256 = "",
         libtinfo_urls = [],
+        # Xcode's /usr/bin/make (see make_tool).
+        make_sha256 = "",
+        make_urls = [],
     )
 
 PLATFORMS = {
@@ -269,6 +276,11 @@ PLATFORMS = {
             "https://launchpad.net/ubuntu/+archive/primary/+files/libtinfo6_{}_amd64.deb".format(_LIBTINFO_VERSION),
             "https://snapshot.ubuntu.com/ubuntu/20261101T000000Z/pool/main/n/ncurses/libtinfo6_{}_amd64.deb".format(_LIBTINFO_VERSION),
         ],
+        make_sha256 = "1fe6a815b56c7b6e9ce4086a363f09444bbd0a0d30e230c453d0b78e44b57a99",
+        make_urls = [
+            "https://launchpad.net/ubuntu/+archive/primary/+files/make_{}_amd64.deb".format(_MAKE_VERSION),
+            "https://snapshot.ubuntu.com/ubuntu/20261101T000000Z/pool/main/m/make-dfsg/make_{}_amd64.deb".format(_MAKE_VERSION),
+        ],
     ),
     "linux_arm64": struct(
         otp_url = "https://builds.hex.pm/builds/otp/arm64/ubuntu-24.04/OTP-{version}.tar.gz",
@@ -285,6 +297,11 @@ PLATFORMS = {
         libtinfo_urls = [
             "https://launchpad.net/ubuntu/+archive/primary/+files/libtinfo6_{}_arm64.deb".format(_LIBTINFO_VERSION),
             "http://ports.ubuntu.com/ubuntu-ports/pool/main/n/ncurses/libtinfo6_{}_arm64.deb".format(_LIBTINFO_VERSION),
+        ],
+        make_sha256 = "3bbbf5d426bc68fc232fc4e20f135aaf3eb76a514839acf82eeffa0dce9c81d4",
+        make_urls = [
+            "https://launchpad.net/ubuntu/+archive/primary/+files/make_{}_arm64.deb".format(_MAKE_VERSION),
+            "http://ports.ubuntu.com/ubuntu-ports/pool/main/m/make-dfsg/make_{}_arm64.deb".format(_MAKE_VERSION),
         ],
     ),
     "macos_amd64": _macos("x86_64", "x86_64"),
@@ -374,10 +391,16 @@ toolchain(
 alias(name = "erts_{plat}", actual = "@{otp}//:erts")
 alias(name = "otp_{plat}", actual = "@{otp}//:otp")
 alias(name = "erts_headers_{plat}", actual = "@{otp}//:erts_headers")
+alias(name = "ei_{plat}", actual = "@{otp}//:ei")
 alias(name = "erl_{plat}", actual = "@{otp}//:bin/erl")
+
+# make for running a package's Makefile on {plat} (nif_make takes it with
+# cfg = "exec", so the select below picks the exec platform's).
+alias(name = "make_{plat}", actual = "@{make}//:make")
 """.format(
             plat = plat,
             otp = otp_repo,
+            make = rctx.attr.make_repos[plat],
             ex = rctx.attr.elixir_repo,
             otp_version = rctx.attr.otp_version,
             ex_version = rctx.attr.elixir_version,
@@ -385,8 +408,9 @@ alias(name = "erl_{plat}", actual = "@{otp}//:bin/erl")
             locale = PLATFORMS[plat].locale,
         ))
 
-    # Target-platform selection for runtime pieces (release erts, NIF headers).
-    for kind in ["erts", "otp", "erts_headers", "erl"]:
+    # Target-platform selection for runtime pieces (release erts, NIF headers),
+    # and exec-platform selection for make (whose users build it for exec).
+    for kind in ["erts", "otp", "erts_headers", "ei", "erl", "make"]:
         sel = {}
         for plat in rctx.attr.otp_repos:
             sel["@rules_elixir//elixir/platforms:" + plat] = ":{}_{}".format(kind, plat)
@@ -398,8 +422,38 @@ beam_toolchains = repository_rule(
     implementation = _beam_toolchains_impl,
     attrs = {
         "otp_repos": attr.string_dict(doc = "platform → OTP repo name"),
+        "make_repos": attr.string_dict(doc = "platform → make_tool repo name"),
         "elixir_repo": attr.string(),
         "otp_version": attr.string(),
         "elixir_version": attr.string(),
+    },
+)
+
+def _make_tool_impl(rctx):
+    if rctx.attr.urls:
+        rctx.download_and_extract(url = rctx.attr.urls, sha256 = rctx.attr.sha256, type = "deb")
+        binary = "usr/bin/make"
+    else:
+        # macOS: Xcode's (Command Line Tools') GNU make, which every Mac that
+        # builds anything has. Apple ships no make as a download.
+        binary = "bin/make"
+        rctx.symlink("/usr/bin/make", binary)
+    rctx.file("BUILD.bazel", """\
+alias(
+    name = "make",
+    actual = {},
+    visibility = ["//visibility:public"],
+)
+""".format(repr(binary)))
+    if rctx.attr.urls:
+        return rctx.repo_metadata(reproducible = True)
+    return None
+
+make_tool = repository_rule(
+    implementation = _make_tool_impl,
+    doc = "GNU make for nif_make: a pinned .deb on Linux, Xcode's on macOS.",
+    attrs = {
+        "urls": attr.string_list(),
+        "sha256": attr.string(),
     },
 )
