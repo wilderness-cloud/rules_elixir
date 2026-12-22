@@ -94,6 +94,8 @@ sandbox() {
   printf '{%s, %s, "start": false, "expr": "{:ok, mods} = :application.get_key(:demo, :modules); 5 = length(mods); {:ok, toks, _} = :demo_lexer.string(~c\\"1 + 41\\"); {:ok, 42} = :demo_parser.parse(toks); \\"local\\" = Application.fetch_env!(:demo, :region)"}' \
     "$common" "$beam" >"$root/run_ok.json"
   printf '{%s, %s, "start": false, "expr": "Mix.raise(\\"seam crossed\\")"}' "$common" "$beam" >"$root/run_bad.json"
+  printf '{%s, %s, "start": false, "expr": "e = Application.fetch_env!(:demo, Demo.Endpoint); :kept = e[:render_errors]; :loopback = e[:http][:ip]; 4000 = e[:http][:port]"}' \
+    "$common" "$beam" >"$root/run_merge.json"
   printf '{%s, %s, "start": false}' "$common" "$beam" >"$root/iex.json"
 
   printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths": [], "deps_paths": {}}' \
@@ -224,6 +226,7 @@ check "LCOV honours test_coverage ignore_modules" \
 echo "run"
 check "expression passes with the app loaded" drive "$s1" run run_ok.json
 check "Mix.raise fails it" fails drive "$s1" run run_bad.json
+check "runtime.exs deep-merges into config, as Mix does" drive "$s1" run run_merge.json
 
 # ── format ──────────────────────────────────────────────────────────────────
 echo "format"
@@ -242,6 +245,18 @@ check "loads the project's config first, as mix format does" \
 rm "$s3/apps/demo/.formatter.exs"
 check "a .formatter.exs missing from srcs fails, saying how to add it" \
   fails_saying '".formatter.exs" in srcs' drive "$s3" format format_config.json
+# Spark.Formatter calls each DSL its config names. One the test can't load
+# fails here, named, instead of Spark running `mix compile` (a Hex prompt).
+printf 'defmodule Spark.Formatter do\nend\n' >"$work/spark_formatter.ex"
+mkdir -p "$s3/spark/ebin"
+elixirc -o "$s3/spark/ebin" "$work/spark_formatter.ex" >/dev/null
+printf 'import Config\nconfig :spark, formatter: [remove_parens?: true, "Missing.Dsl": []]\n' \
+  >"$s3/apps/demo/config/spark.exs"
+printf '[inputs: []]\n' >"$s3/apps/demo/.formatter.exs"
+printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths": ["spark/ebin"], "deps_paths": {},
+  "config": {"entry": "apps/demo/config/spark.exs", "env": "dev"}}' >"$s3/format_spark.json"
+check "a Spark DSL the test can't load fails, naming it" \
+  fails_saying "Missing.Dsl, which this test can't load" drive "$s3" format format_spark.json
 
 # ── lock ────────────────────────────────────────────────────────────────────
 echo "lock"

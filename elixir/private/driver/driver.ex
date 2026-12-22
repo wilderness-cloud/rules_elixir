@@ -152,13 +152,23 @@ defmodule RulesElixir.Driver do
   @doc """
   Loads config/runtime.exs over the compile-time config, as `mix app.config`
   (behind `mix test`, `mix run` and `iex -S mix`) does before starting apps.
+
+  As in Mix (Mix.Tasks.Loadconfig.load_runtime/1), imports are disabled and
+  the result is *deep merged* into each app's current env: a runtime.exs
+  setting `config :shop, ShopWeb.Endpoint, http: [port: 4000]` adds to the
+  endpoint's compile-time keyword list instead of replacing it.
   """
   def load_runtime_config(nil, _env), do: :ok
 
   def load_runtime_config(path, env) do
-    path
-    |> Config.Reader.read!(env: String.to_atom(env), target: :host)
-    |> Application.put_all_env(persistent: true)
+    runtime = Config.Reader.read!(path, env: String.to_atom(env), target: :host, imports: :disabled)
+
+    merged =
+      for {app, pairs} <- runtime do
+        hd(Config.Reader.merge([{app, Application.get_all_env(app)}], [{app, pairs}]))
+      end
+
+    Application.put_all_env(merged, persistent: true)
   end
 
   @doc "Loads (without starting) every application whose .app is on the path."

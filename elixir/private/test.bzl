@@ -227,7 +227,10 @@ def _elixir_iex_impl(ctx):
 
 def _elixir_format_test_impl(ctx):
     tc = ctx.toolchains[BEAM_TOOLCHAIN_TYPE]
-    plugins = depset(transitive = [p[ErlangAppInfo].transitive_lib_dirs for p in ctx.attr.plugins])
+
+    # The code path: the plugins and, as `mix format` loads every dep before
+    # it runs plugins (loadpaths), the deps they call into.
+    lib_dirs = depset(transitive = [a[ErlangAppInfo].transitive_lib_dirs for a in ctx.attr.plugins + ctx.attr.deps])
 
     # import_deps: each label is a Hex package's files (`@hub//:<pkg>.files`);
     # its repo root holds the package's .formatter.exs.
@@ -249,14 +252,14 @@ def _elixir_format_test_impl(ctx):
     ctx.actions.write(spec_file, json.encode({
         "project_dir": ctx.attr.project_dir or package_short_dir(ctx.label),
         "mix_exs": ctx.file.mix_exs.short_path if ctx.file.mix_exs else None,
-        "code_paths": [d.short_path + "/ebin" for d in plugins.to_list()],
+        "code_paths": [d.short_path + "/ebin" for d in lib_dirs.to_list()],
         "deps_paths": deps_paths,
         "config": {"entry": config.entry.short_path, "env": "dev"} if config and config.entry else None,
     }))
     launcher = _write_launcher(ctx, tc, "format", spec_file)
     runfiles = ctx.runfiles(
         files = ctx.files.srcs + [spec_file] + ([ctx.file.mix_exs] if ctx.file.mix_exs else []),
-        transitive_files = depset(transitive = [plugins, beam_inputs(tc)] + [t.files for t in ctx.attr.import_deps] +
+        transitive_files = depset(transitive = [lib_dirs, beam_inputs(tc)] + [t.files for t in ctx.attr.import_deps] +
                                                ([config.files] if config else [])),
     )
     return [DefaultInfo(executable = launcher, runfiles = runfiles)]
@@ -370,11 +373,17 @@ starting with "." when the pattern does too, so `*.exs` and `**` skip them.
 `config` is loaded (for MIX_ENV=dev) before formatting, as Mix loads it before
 any task: plugins such as Spark.Formatter are configured there. `config` and
 `hub` also pick the configuration the plugin apps compile in (set them as on
-the app's test, to reuse that graph).""",
+the app's test, to reuse that graph).
+
+Before it runs plugins, `mix format` loads every dep. A plugin that calls into
+them needs them in `deps`: Spark.Formatter calls each DSL that
+`config :spark, :formatter` names (Ash.Resource...), so an Ash app sets
+`deps = mix_deps()`.""",
     attrs = {
         "srcs": attr.label_list(allow_files = True, doc = ".formatter.exs files and the sources they cover."),
         "import_deps": attr.label_list(allow_files = True, doc = "`@hub//:<pkg>.files` of each :import_deps package."),
         "plugins": attr.label_list(providers = [ErlangAppInfo], doc = "Apps providing :plugins modules."),
+        "deps": attr.label_list(providers = [ErlangAppInfo], doc = "Apps the plugins call into, loaded as `mix format` loads deps."),
         "mix_exs": attr.label(allow_single_file = ["mix.exs"]),
         "project_dir": attr.string(doc = "Defaults to this package."),
         "config": attr.label(providers = [ElixirConfigInfo]),

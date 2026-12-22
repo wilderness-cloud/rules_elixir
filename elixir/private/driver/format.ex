@@ -36,13 +36,45 @@ defmodule RulesElixir.Format do
     root = rooted(spec["project_dir"])
     File.cd!(root)
 
-    if File.regular?(".formatter.exs") do
+    with :ok <- dot_formatter_listed(spec),
+         :ok <- spark_dsls_loadable() do
       check(spec, root)
+    end
+  end
+
+  defp dot_formatter_listed(spec) do
+    if File.regular?(".formatter.exs") do
+      :ok
     else
       {:error,
        "#{spec["project_dir"]}/.formatter.exs is not in srcs. Bazel's glob only matches a " <>
          ~s(file starting with "." when the pattern does too, so "*.exs" misses it: list ) <>
          ~s(".formatter.exs" in srcs, and each subdirectory's.)}
+    end
+  end
+
+  # Spark.Formatter calls each DSL `config :spark, :formatter` names. If one
+  # won't load, it runs `mix compile` instead. Here that means Mix fetching
+  # Hex at a prompt nobody can answer, so name the missing DSLs up front.
+  defp spark_dsls_loadable do
+    missing =
+      if Code.ensure_loaded?(Spark.Formatter) do
+        for {key, _} <- Application.get_env(:spark, :formatter, []),
+            key != :remove_parens?,
+            dsl = Module.concat([key]),
+            not Code.ensure_loaded?(dsl),
+            do: dsl
+      else
+        []
+      end
+
+    if missing == [] do
+      :ok
+    else
+      {:error,
+       "config :spark, :formatter names #{Enum.map_join(missing, ", ", &inspect/1)}, which " <>
+         "this test can't load. `mix format` loads every dep before it runs plugins: give " <>
+         "elixir_format_test the apps that define them in deps (deps = mix_deps() is what Mix loads)."}
     end
   end
 

@@ -44,8 +44,11 @@ elixir_app(
     deps = mix_deps(),
 )
 
-# A Postgres of its own for each test run, on a port it picks. Postgrex falls
-# back to PGPORT when the repo config names no port, as config/test.exs doesn't.
+# A Postgres of its own for each test run, on a port it picks, exported as
+# PGPORT. config/test.exs reads it (default 5432, so `mix test` still works):
+# Ecto's Postgres adapter fills in port 5432 itself, so Postgrex never falls
+# back to PGPORT on its own. The driver reads config/test.exs when the test
+# starts, as `mix test` does, so it sees the port of this run.
 test_service(
     name = "postgres",
     args = ["${PORT}"],
@@ -69,6 +72,8 @@ elixir_test(
 
 # mix format --check-formatted, with .formatter.exs's import_deps and the
 # Spark formatter plugin (Bazel-built), configured by config/config.exs.
+# Spark.Formatter calls into the DSLs that config names (Ash.Resource,
+# Ash.Domain), so the deps are loaded too, as `mix format` loads them.
 elixir_format_test(
     name = "format",
     size = "small",
@@ -86,6 +91,7 @@ elixir_format_test(
     ],
     mix_exs = "mix.exs",
     plugins = ["@helpdesk_deps//:spark"],
+    deps = mix_deps(),
 )
 
 # mix deps.unlock --check-unused
