@@ -102,6 +102,8 @@ What the rules rely on, by release:
 | 9.0 | The repo contents cache. Hex packages, git deps and Elixir are marked reproducible, so each is fetched and inspected once per machine, then shared by every workspace. It lives under `--repository_cache`, and `--experimental_remote_repo_contents_cache` shares it through a remote cache. |
 | 9.0 | `repository_ctx.execute` can unset variables. The package inspector runs without the shell's `ERL_*`, `MIX_*` and `HEX_*`, and git without `GIT_DIR`. |
 | 9.0 | A missing toolchain fails with what to fix: register `@elixir_toolchains//:all`, or add the platform's OTP checksum. |
+| 9.0 | Tests run in the `test` exec group, on a machine matching the target platform. The test's OTP, and the LCOV merger, come from that group too, so a Mac host with Linux remote executors runs Linux OTP. |
+| 9.0 | Rules supply their own baseline coverage. Each instrumented app lists every line it could run, at 0, so an app no test touches shows at 0% in the combined report, not missing. |
 | 9.0.1 | `fail(stack_trace = False)`. Mistakes in `MODULE.bazel`, `BUILD` files or `mix.lock` fail with the message alone, not a Starlark stack trace. `--force_starlark_stack_trace` brings it back. |
 | 9.2 | A Bazel 9 regression that made tests with large runfiles burn CPU is fixed. A BEAM test's runfiles hold OTP and every dep. |
 | 9.2 | External repos are no longer refetched under the hermetic Linux sandbox. Changing an environment variable no longer reloads them. A Hex hub is one repo per package. |

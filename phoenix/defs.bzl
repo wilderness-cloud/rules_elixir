@@ -150,7 +150,7 @@ def _phoenix_digest_impl(ctx):
         inputs.append([f.path, ctx.attr.assets_dir])
 
     spec = ctx.actions.declare_file(ctx.label.name + ".digest.json")
-    ctx.actions.write(spec, json.encode({
+    ctx.actions.write(spec, mnemonic = "ElixirSpec", content = json.encode({
         "code_paths": [d.path + "/ebin" for d in phoenix.transitive_lib_dirs.to_list()],
         "inputs": inputs,
         "out": out.path,

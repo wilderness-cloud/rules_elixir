@@ -13,6 +13,10 @@ common --enable_platform_specific_config
 # Full logs for failing tests.
 test --test_output=errors
 
+# The summary lists only the tests that ran, not the ones the cache answered
+# (Bazel 9.1). Failures always run, so none is hidden.
+test --test_summary=short_uncached
+
 # Report every independent error in one run.
 build --keep_going
 

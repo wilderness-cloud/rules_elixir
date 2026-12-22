@@ -98,6 +98,9 @@ sandbox() {
     "$common" "$beam" >"$root/run_merge.json"
   printf '{%s, %s, "start": false}' "$common" "$beam" >"$root/iex.json"
 
+  printf '{"ebin": "%s/ebin", "sources": ["apps/demo/lib/demo.ex", "apps/demo/src/demo_erl.erl"],
+    "mix_exs": "apps/demo/mix.exs", "mix_env": "test", "out": "baseline.dat"}' "$out" >"$root/baseline.json"
+
   printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths": [], "deps_paths": {}}' \
     >"$root/format.json"
 
@@ -221,6 +224,13 @@ check "LCOV maps Erlang lines to the source" grep -qx "SF:apps/demo/src/demo_erl
 # lib/demo.ex:17 is Demo.Ignored.hi/0, which the suite calls.
 check "LCOV honours test_coverage ignore_modules" \
   eval "grep -qx 'DA:9,1' '$lcov' && ! grep -qx 'DA:17,.*' '$lcov'"
+# The baseline `bazel coverage` merges in for each app: the same lines, at 0.
+baseline="$s1/baseline.dat"
+lines() { grep -E '^(SF|DA):' "$1" | sed 's/,[0-9]*$//'; }
+check "baseline coverage writes" drive "$s1" baseline baseline.json
+check "baseline has every line at 0 calls" \
+  eval "grep -q '^DA:' '$baseline' && ! grep -qE '^DA:[0-9]+,[1-9]' '$baseline' && ! grep -qE '^LH:[1-9]' '$baseline'"
+check "baseline lists exactly the lines the test run reports" diff <(lines "$baseline") <(lines "$lcov")
 
 # ── run ─────────────────────────────────────────────────────────────────────
 echo "run"

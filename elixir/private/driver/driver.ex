@@ -24,6 +24,7 @@ defmodule RulesElixir.Driver do
         "release" -> RulesElixir.Release.run(spec)
         "digest" -> RulesElixir.Digest.run(spec)
         "eval" -> RulesElixir.Eval.run(spec, rest)
+        "baseline" -> RulesElixir.Coverage.baseline(spec)
         other -> fail("unknown command #{inspect(other)}")
       end
 
