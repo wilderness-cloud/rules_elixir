@@ -155,6 +155,14 @@ def _beam_app_impl(ctx):
         ([ctx.file.mix_exs] if ctx.file.mix_exs else [])
     )
 
+    # No resource_set: Bazel's default (1 CPU, 250 MB) fits. Measured over
+    # 255 compiles in CI (2 schedulers each), CPU time / wall time was 0.91
+    # overall and at most 0.94 for any app over 30 s. Ash's 678 files took
+    # 113 s on one core's worth, held back by compile-time dependencies
+    # between modules. Asking for more CPUs would only cut how many compiles
+    # run at once. Peak memory had a median of 77-313 MB by app size and a
+    # maximum of 526 MB, and idna's 9 files peaked at 461 MB, so file count
+    # can't predict it either.
     ctx.actions.run(
         executable = tc.erl,
         arguments = [args],
