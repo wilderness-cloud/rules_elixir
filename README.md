@@ -153,8 +153,10 @@ wrote it.
   target platform (cc_precompiler, rustler_precompiled), pinned by the
   checksum file it ships, as Mix fetches by default. A package that publishes
   none has its own Makefile run (elixir_make), with the workspace's C
-  toolchain and a pinned GNU make. Anything else (cargo, rebar3 port hooks)
-  fails at fetch time, naming the package and the override that fixes it.
+  toolchain and a pinned GNU make: for any Linux target from any host, and
+  for macOS on a Mac. Anything else (cargo, rebar3 hooks or the port
+  compiler) fails at fetch time, naming the package and the override that
+  fixes it.
   `elixir.override(native = "source")` builds a NIF from source even when
   one is published. See [`examples/nifs`](examples/nifs/BUILD.bazel).
 - **No host leakage.** Actions get no HOME, no `~/.mix`, no Hex cache and no

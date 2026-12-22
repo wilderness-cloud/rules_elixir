@@ -99,9 +99,8 @@ def _static_libs(target):
         fail("{} has no static library".format(target.label))
     return libs
 
-# The target's OS as `uname -s` names it, and a CROSSCOMPILE value for it:
-# Makefiles pick their link flags from `uname -s` unless CROSSCOMPILE is set
-# (the Nerves convention, which exqlite's and argon2's Makefiles follow).
+# The target's OS and CPU as `uname -s` / `uname -m` name them (the script
+# compares them with the host's to decide on CROSSCOMPILE).
 _TARGET_OS = [("_linux", "Linux"), ("_macos", "Darwin")]
 _TARGET_CPU = [("_x86_64", "x86_64"), ("_aarch64", "aarch64")]
 
@@ -152,7 +151,7 @@ def _nif_make_impl(ctx):
     ei_libs = _static_libs(ctx.attr.ei)
     target_os = _target(ctx, _TARGET_OS)
     target_cpu = _target(ctx, _TARGET_CPU)
-    crosscompile = "{}-{}".format(target_cpu or "unknown", {"Linux": "linux-gnu", "Darwin": "apple-darwin"}.get(target_os, "unknown"))
+    crosscompile = (target_cpu or "unknown") + "-linux-gnu"
 
     exports = "\n".join([
         "export {}={}".format(k, _sh(v))
@@ -184,11 +183,25 @@ export MIX_ENV=prod MIX_TARGET=host
 export MIX_APP_PATH="$work/app" MIX_COMPILE_PATH="$work/app/ebin"
 export MIX_BUILD_PATH="$work/build" MIX_DEPS_PATH="$work/deps"
 export MIX_CONSOLIDATION_PATH="$work/build/consolidated" MIX_MANIFEST_PATH="$work/app/.mix"
-# Building for another OS than this one's (Linux images from a Mac): say so,
-# or the Makefile links for this one.
-if [ -n {target_os} ] && [ "$(uname -s)" != {target_os} ]; then
-  export CROSSCOMPILE={crosscompile}
-fi
+# Makefiles pick their flags from `uname`, this host's, unless CROSSCOMPILE
+# is set. That convention (Nerves') means a Linux target, so set it for any
+# Linux target this host isn't (arm64 from amd64, Linux images from a Mac).
+# Linking a macOS NIF takes Darwin's flags, which only a Mac's uname gives.
+host_os="$(uname -s)" host_cpu="$(uname -m)"
+if [ "$host_cpu" = arm64 ]; then host_cpu=aarch64; fi
+case {target_os} in
+  Linux)
+    if [ "$host_os" != Linux ] || [ "$host_cpu" != {target_cpu} ]; then
+      export CROSSCOMPILE={crosscompile}
+    fi
+    ;;
+  Darwin)
+    if [ "$host_os" != Darwin ]; then
+      echo "rules_elixir: {label}: building a macOS NIF from source needs a Mac (this is $host_os). Build it on one, or fetch it precompiled." >&2
+      exit 1
+    fi
+    ;;
+esac
 {exports}
 
 # Older Makefiles write to the package's own priv/ rather than MIX_APP_PATH's:
@@ -223,6 +236,7 @@ fi
         ei_include = _sh(ei_include),
         ei_libdir = _sh(ei_libs[0].dirname),
         target_os = _sh(target_os),
+        target_cpu = _sh(target_cpu),
         crosscompile = _sh(crosscompile),
         exports = exports,
         cwd = _sh(ctx.attr.cwd),

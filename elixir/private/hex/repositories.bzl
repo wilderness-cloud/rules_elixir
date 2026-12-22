@@ -146,25 +146,59 @@ def _fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_b
     # Relative to the package root — the compile action's working dir.
     compile_env["RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH"] = "_rustler_precompiled"
 
-def _fetch_make_precompiled(rctx, art, platforms, build_append, priv_by_platform):
+def _nif_version(name):
+    """The (major, minor) of an artifact name's "nif-X.Y", or (0, 0)."""
+    i = name.find("nif-")
+    if i < 0:
+        return (0, 0)
+    parts = name[i + len("nif-"):].split("-")[0].split(".")
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        return (0, 0)
+    return (int(parts[0]), int(parts[1]))
+
+def _files_under(rctx, root):
+    """Every file under `root`, as paths relative to it, sorted."""
+    base = str(rctx.path(root))
+    found = []
+    todo = [rctx.path(root)]
+
+    # Starlark has no while; this bounds the directories walked.
+    for _ in range(100000):
+        if not todo:
+            break
+        for p in todo.pop().readdir():
+            if p.is_dir:
+                todo.append(p)
+            else:
+                found.append(str(p)[len(base) + 1:])
+    return sorted(found)
+
+def _fetch_make_precompiled(rctx, art, platforms, priv_by_platform):
     """cc_precompiler: unpacks each platform's artifact, chosen at build time."""
     sums = parse_checksum_file(rctx.read(art["checksum_file"]))
     url = art["url"]
     for plat in platforms:
         triple = MAKE_TRIPLES[plat]
-        candidates = sorted([f for f in sums if "-" + triple + "-" in f])
+
+        # Highest NIF version listed, by number (2.17 over 2.9). All are at
+        # most what OTP 26+ loads.
+        candidates = sorted(sorted([f for f in sums if "-" + triple + "-" in f]), key = _nif_version)
         if not candidates:
             fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple), stack_trace = False)
-
-        # Highest NIF version listed (all are <= what OTP 26+ loads).
         f = candidates[-1]
+        out = "_precompiled/" + plat
         rctx.download_and_extract(
             url = url.replace("@{artefact_filename}", f) if "@{artefact_filename}" in url else url.rstrip("/") + "/" + f,
             sha256 = sums[f],
-            output = "_precompiled/" + plat,
+            output = out,
         )
-        build_append.append('filegroup(name = "precompiled_{p}", srcs = glob(["_precompiled/{p}/**"]))'.format(p = plat))
-        priv_by_platform[plat] = {":precompiled_" + plat: "."}
+
+        # Each file at its path in the tarball (priv/'s layout: a NIF may
+        # load libraries beside it by relative rpath).
+        files = _files_under(rctx, out)
+        if not files:
+            fail("rules_elixir: {}'s precompiled {} is empty".format(rctx.attr.app, f), stack_trace = False)
+        priv_by_platform[plat] = {"{}/{}".format(out, rel): rel for rel in files}
 
 def _native(rctx, info):
     """Provides the package's native half, in the shape native.bzl picks.
@@ -195,7 +229,7 @@ def _native(rctx, info):
             if art["kind"] == "rustler":
                 _fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_by_platform)
             else:
-                _fetch_make_precompiled(rctx, art, platforms, build_append, priv_by_platform)
+                _fetch_make_precompiled(rctx, art, platforms, priv_by_platform)
         if plan.make:
             load_stmt, body, priv = nif_make_build(plan.make)
             build_append.append(body)

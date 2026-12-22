@@ -342,9 +342,10 @@ check "rustler_precompiled: base_url as a template on the version" native rust_p
 package rust_link 'deps: []'
 printf 'defmodule RustLink.Impl do\n  use RustlerPrecompiled, otp_app: :rust_link, crate: "x", base_url: url()\nend\n' >"$pkgs/rust_link/lib/impl.ex"
 printf '%%{}\n' >"$pkgs/rust_link/checksum-Elixir.RustLink.Impl.exs"
-printf '{<<"links">>,[{<<"GitHub">>,<<"https://github.com/o/rust_link">>}]}.\n' >"$pkgs/rust_link/_rules_elixir/metadata.config"
+# Hex sorts links by name, so a Changelog's github.com URL comes first.
+printf '{<<"links">>,[{<<"Changelog">>,<<"https://github.com/o/rust_link/blob/main/CHANGELOG.md">>},{<<"GitHub">>,<<"https://github.com/o/rust_link/">>}]}.\n' >"$pkgs/rust_link/_rules_elixir/metadata.config"
 inspect_pkg rust_link >/dev/null 2>&1
-check "rustler_precompiled: a computed base_url falls back to the package's GitHub releases" native rust_link '
+check "rustler_precompiled: a computed base_url falls back to the GitHub link's releases" native rust_link '
   %{"precompiled" => [%{"base_url" => "https://github.com/o/rust_link/releases/download/v{version}"}]} = native'
 
 package rust_src 'deps: []'
@@ -364,6 +365,27 @@ check "a library mentioning use Rustler, with no crate, builds nothing" native r
 package plain 'deps: []'
 inspect_pkg plain >/dev/null 2>&1
 check "no native code: nothing" native plain 'nil = native'
+
+# rebar3: each way a package builds outside rebar3's compile, which fails at
+# fetch time rather than shipping without its NIF.
+rebar_pkg() { # rebar_pkg <name> <rebar.config terms>
+  mkdir -p "$pkgs/$1/src" "$pkgs/$1/_rules_elixir"
+  printf '{application, %s, [{vsn, "1.0.0"}]}.\n' "$1" >"$pkgs/$1/src/$1.app.src"
+  printf '%s\n' "$2" >"$pkgs/$1/rebar.config"
+  elixir "$driver/../hex/inspect.exs" "$pkgs/$1" "$pkgs/$1.json" rebar3 "$1" >/dev/null 2>&1
+}
+rebar_pkg r_hook2 '{pre_hooks, [{compile, "make -C c_src"}]}.'
+rebar_pkg r_hook3 '{pre_hooks, [{"(linux|darwin)", compile, "make -C c_src"}]}.'
+rebar_pkg r_post '{post_hooks, [{app_compile, "make"}]}.'
+rebar_pkg r_pc '{plugins, [pc]}.
+{provider_hooks, [{post, [{compile, {pc, compile}}]}]}.'
+rebar_pkg r_plain '{erl_opts, [debug_info]}.
+{pre_hooks, [{eunit, "echo not a build"}]}.'
+for p in r_hook2 r_hook3 r_post r_pc; do
+  check "rebar3 $(sed -n 1p "$pkgs/$p/rebar.config"): rebar3, which fails at fetch time" \
+    native "$p" '%{"source" => %{"kind" => "rebar3"}} = native'
+done
+check "rebar3 with no compile hook: nothing" native r_plain 'nil = native'
 
 # ── test ────────────────────────────────────────────────────────────────────
 echo "test"

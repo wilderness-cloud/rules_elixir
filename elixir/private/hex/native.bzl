@@ -49,7 +49,7 @@ _ESCAPE = (
 
 _UNSUPPORTED = {
     "cargo": "{app} builds a Rust NIF with cargo and publishes no precompiled one, which rules_elixir can't build yet.",
-    "rebar3": "{app} builds native code with rebar3 hooks (port_specs or pre_hooks), which rules_elixir can't run.",
+    "rebar3": "{app} builds with rebar3 hooks or the port compiler (port_specs, pc, compile pre_hooks/post_hooks), which rules_elixir can't run.",
 }
 
 def _plan_error(app, msg, escape = True):

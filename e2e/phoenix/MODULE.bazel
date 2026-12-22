@@ -11,8 +11,9 @@ local_path_override(
 bazel_dep(name = "platforms", version = "1.1.0")
 
 # C for any NIF built from source comes from pinned zig toolchains, which
-# cross-compile to every target from any host. (exqlite and lazy_html publish
-# precompiled NIFs, which rules_elixir fetches for each target instead.)
+# cross-compile to every Linux target from any host (a macOS NIF from source
+# needs a Mac). exqlite and lazy_html publish precompiled NIFs, which
+# rules_elixir fetches for each target instead.
 # .bazelrc turns off auto-detection of the host's compiler.
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
 

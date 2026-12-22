@@ -39,14 +39,25 @@ hex_meta =
 github_releases = fn ->
   links =
     case hex_meta["links"] do
-      links when is_list(links) -> Enum.map(links, fn {_name, url} -> url end)
-      links when is_map(links) -> Map.values(links)
+      links when is_list(links) -> links
+      links when is_map(links) -> Map.to_list(links)
       _ -> []
     end
 
-  case Enum.find(links, &String.starts_with?(&1, "https://github.com/")) do
-    nil -> nil
-    url -> String.trim_trailing(url, "/") <> "/releases/download/v{version}"
+  # The repository, from whichever link names it: one called GitHub or Source
+  # first (links come sorted by name, so a Changelog's github.com URL can come
+  # first), cut back to https://github.com/<owner>/<repo>.
+  preferred = fn {name, _} -> not (to_string(name) =~ ~r/github|source|repo/i) end
+
+  repos =
+    for {_name, url} <- Enum.sort_by(links, preferred),
+        %URI{scheme: "https", host: "github.com", path: "/" <> path} <- [URI.parse(to_string(url))],
+        [owner, repo | _] <- [String.split(path, "/", trim: true)],
+        do: "https://github.com/#{owner}/#{String.replace_suffix(repo, ".git", "")}"
+
+  case repos do
+    [repo | _] -> repo <> "/releases/download/v{version}"
+    [] -> nil
   end
 end
 
@@ -287,11 +298,31 @@ info =
           _ -> to_string(hex_meta["app"] || lock_app)
         end
 
+      # Anything that builds outside rebar3's own compile, which no action
+      # here runs: port_specs, the port compiler plugin (pc), or a compile
+      # hook in either form ({compile, Cmd} or {ArchRegex, compile, Cmd}).
+      compile_hook? = fn
+        {phase, _cmd} when phase in [:compile, :app_compile] -> true
+        {_arch, phase, _cmd} when phase in [:compile, :app_compile] -> true
+        _ -> false
+      end
+
       native =
         Enum.any?(config, fn
-          {:port_specs, _} -> true
-          {:pre_hooks, hooks} -> Enum.any?(hooks, &match?({_, :compile, _}, &1))
-          _ -> false
+          {:port_specs, _} ->
+            true
+
+          {hooks, list} when hooks in [:pre_hooks, :post_hooks] and is_list(list) ->
+            Enum.any?(list, compile_hook?)
+
+          {:provider_hooks, list} when is_list(list) ->
+            Enum.any?(for({_, hooks} <- list, is_list(hooks), hook <- hooks, do: hook), &match?({_, {:pc, _}}, &1))
+
+          {:plugins, list} when is_list(list) ->
+            Enum.any?(list, &(&1 == :pc or match?({:pc, _}, &1)))
+
+          _ ->
+            false
         end)
 
       %{
