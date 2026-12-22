@@ -71,10 +71,14 @@ def _priv_pairs(ctx):
         files = target.files.to_list()
 
         # A dest of "." or ending in "/" names a directory; otherwise a single
-        # file is renamed to `dest`.
-        as_dir = dest == "." or dest.endswith("/") or len(files) != 1 or files[0].is_directory
+        # file is renamed to `dest`. A directory (nif_make's output, say) has
+        # its contents merged into `dest`.
+        as_dir = dest == "." or dest.endswith("/") or len(files) != 1
         for f in files:
-            pairs.append([f.path, (dest.rstrip("/") + "/" + f.basename) if as_dir else dest])
+            if f.is_directory:
+                pairs.append([f.path, dest.rstrip("/") or "."])
+            else:
+                pairs.append([f.path, (dest.rstrip("/") + "/" + f.basename) if as_dir else dest])
     return pairs
 
 def _include_pairs(ctx):

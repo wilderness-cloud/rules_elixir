@@ -4,7 +4,7 @@
 #   1. boots (bin/shop start), serves the home page over HTTP, and serves the
 #      digested JS and CSS bundles that page links to
 #   2. on Linux, builds for linux_arm64 from this host: ERTS and the NIFs are
-#      arm64 (the zig toolchain cross-compiles exqlite)
+#      arm64 (exqlite's precompiled NIF for the target, not the host)
 #
 # And first, from analysis alone: the rules_elixir driver compiles once for
 # the whole workspace, though its apps build for prod (release), test (tests,

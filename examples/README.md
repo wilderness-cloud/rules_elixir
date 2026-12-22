@@ -16,6 +16,7 @@ bazel test //...
 | [`config`](config/BUILD.bazel) | `elixir_config`: compile-time config per Mix env, `config/runtime.exs`, `elixir_run_test` in `prod` |
 | [`release`](release/BUILD.bazel) | `elixir_release` with `rel/` templates, booted by a shell test through `bin/clock` |
 | [`path_deps`](path_deps/storefront/BUILD.bazel) | a shared library used as a path dependency, resolved against the app's lock (`hub`, `@elixir_deps`) |
+| [`nifs`](nifs/BUILD.bazel) | NIF packages in each shape: precompiled (cc_precompiler, rustler_precompiled) and built from source with their own Makefile and the zig C toolchain (`elixir.override(native = "source")`) |
 
 Whole applications (a stock Phoenix app, an Ash app on Postgres) are in
 [`../e2e`](../e2e).

@@ -33,6 +33,162 @@ hex_meta =
     _ -> %{}
   end
 
+# What a Mix package's native half needs, for native.bzl's shapes: what it
+# publishes precompiled (pinned by a checksum file it ships), and how it
+# builds otherwise. Nothing here downloads or builds anything.
+github_releases = fn ->
+  links =
+    case hex_meta["links"] do
+      links when is_list(links) -> links
+      links when is_map(links) -> Map.to_list(links)
+      _ -> []
+    end
+
+  # The repository, from whichever link names it: one called GitHub or Source
+  # first (links come sorted by name, so a Changelog's github.com URL can come
+  # first), cut back to https://github.com/<owner>/<repo>.
+  preferred = fn {name, _} -> not (to_string(name) =~ ~r/github|source|repo/i) end
+
+  repos =
+    for {_name, url} <- Enum.sort_by(links, preferred),
+        %URI{scheme: "https", host: "github.com", path: "/" <> path} <- [URI.parse(to_string(url))],
+        [owner, repo | _] <- [String.split(path, "/", trim: true)],
+        do: "https://github.com/#{owner}/#{String.replace_suffix(repo, ".git", "")}"
+
+  case repos do
+    [repo | _] -> repo <> "/releases/download/v{version}"
+    [] -> nil
+  end
+end
+
+# `use RustlerPrecompiled, base_url: ...` as a URL template: a literal, or one
+# interpolating the version (`"https://.../v#{version}"`, as packages write it).
+rustler_base_urls = fn ->
+  render = fn
+    url when is_binary(url) ->
+      url
+
+    {:<<>>, _, parts} ->
+      Enum.reduce_while(parts, "", fn
+        part, acc when is_binary(part) ->
+          {:cont, acc <> part}
+
+        {:"::", _, [{{:., _, [Kernel, :to_string]}, _, [expr]}, _]}, acc ->
+          if Macro.to_string(expr) =~ "version", do: {:cont, acc <> "{version}"}, else: {:halt, nil}
+
+        _, _ ->
+          {:halt, nil}
+      end)
+
+    _ ->
+      nil
+  end
+
+  collect = fn
+    {:use, _, [{:__aliases__, _, [:RustlerPrecompiled]}, opts]} = node, acc when is_list(opts) ->
+      {node, [render.(Keyword.get(opts, :base_url)) | acc]}
+
+    node, acc ->
+      {node, acc}
+  end
+
+  for file <- Path.wildcard("lib/**/*.ex"),
+      {:ok, ast} <- [Code.string_to_quoted(File.read!(file))],
+      {_, urls} <- [Macro.prewalk(ast, [], collect)],
+      url <- urls,
+      uniq: true,
+      do: url
+end
+
+mix_native = fn config, compilers ->
+  # As elixir_make decides (compile.elixir_make.ex): a -dev version, or
+  # make_force_build, builds from source even when artifacts are published.
+  # (Its third trigger, the root project's `config :elixir_make, :force_build`,
+  # isn't the package's to say: elixir.override(native = "source") is that.)
+  dev_version? =
+    case Version.parse(to_string(config[:version])) do
+      {:ok, v} -> "dev" in v.pre
+      :error -> false
+    end
+
+  force_build? = dev_version? or config[:make_force_build] == true
+
+  precompiled =
+    Enum.reject(
+      [
+        if(not force_build? and match?({:nif, CCPrecompiler}, config[:make_precompiler]) and
+             is_binary(config[:make_precompiler_url]) and File.regular?("checksum.exs"),
+           do: %{"kind" => "make", "url" => config[:make_precompiler_url], "checksum_file" => "checksum.exs"}
+        ),
+        case Path.wildcard("checksum-Elixir.*.exs") do
+          [] ->
+            nil
+
+          files ->
+            base_url =
+              case rustler_base_urls.() do
+                [url] when is_binary(url) -> url
+                _ -> github_releases.()
+              end
+
+            %{"kind" => "rustler", "checksum_files" => files, "base_url" => base_url}
+        end
+      ],
+      &is_nil/1
+    )
+
+  # A package that builds a Rust NIF ships its crate. Mentioning Rustler isn't
+  # enough: rustler_precompiled's own __using__ has `use Rustler` for when a
+  # user forces a build, and builds nothing itself.
+  uses_rustler =
+    Path.wildcard("**/Cargo.toml") != [] and
+      (:rustler in compilers or
+         Enum.any?(Path.wildcard("lib/**/*.ex"), &(File.read!(&1) =~ ~r/\buse Rustler\b(?!Precompiled)/)))
+
+  source =
+    cond do
+      :elixir_make in compilers ->
+        # A make_env function may call into the package's deps (lazy_html's
+        # asks Fine for its include dir), which aren't loaded here. That only
+        # matters if this Makefile is what Bazel ends up running.
+        env =
+          case config[:make_env] do
+            nil ->
+              %{}
+
+            fun when is_function(fun, 0) ->
+              try do
+                fun.()
+              rescue
+                _ -> :unresolved
+              catch
+                _, _ -> :unresolved
+              end
+
+            env ->
+              env
+          end
+
+        %{
+          "kind" => "make",
+          "makefile" => (if config[:make_makefile] in [nil, :default], do: "Makefile", else: config[:make_makefile]),
+          # elixir_make runs `make <targets> <make_args>`.
+          "targets" => (config[:make_targets] || []) ++ (config[:make_args] || []),
+          "cwd" => config[:make_cwd] || ".",
+          "env" => if(env != :unresolved, do: Map.new(env, fn {k, v} -> {to_string(k), to_string(v)} end)),
+          "env_resolved" => env != :unresolved
+        }
+
+      uses_rustler ->
+        %{"kind" => "cargo"}
+
+      true ->
+        nil
+    end
+
+  if precompiled != [] or source, do: %{"precompiled" => precompiled, "source" => source}
+end
+
 # A Hex lock entry lists the package's build tools; Mix prefers mix, then
 # rebar3, then make — *among those listed* (telemetry ships a mix.exs but is
 # published as rebar3-only, and Mix builds it with rebar3). Git deps have no
@@ -105,7 +261,7 @@ info =
         "elixirc_opts_etf" => etf.(config[:elixirc_options] || []),
         "app_spec_etf" => etf.(application),
         "compilers" => Enum.map(compilers, &to_string/1),
-        "native" => Enum.any?(compilers, &(&1 in [:elixir_make, :rustler, :make])),
+        "native" => mix_native.(config, compilers),
         "deps" => deps,
         "mix_exs" => "mix.exs",
         "app_src" => nil
@@ -155,11 +311,31 @@ info =
           _ -> to_string(hex_meta["app"] || lock_app)
         end
 
+      # Anything that builds outside rebar3's own compile, which no action
+      # here runs: port_specs, the port compiler plugin (pc), or a compile
+      # hook in either form ({compile, Cmd} or {ArchRegex, compile, Cmd}).
+      compile_hook? = fn
+        {phase, _cmd} when phase in [:compile, :app_compile] -> true
+        {_arch, phase, _cmd} when phase in [:compile, :app_compile] -> true
+        _ -> false
+      end
+
       native =
         Enum.any?(config, fn
-          {:port_specs, _} -> true
-          {:pre_hooks, hooks} -> Enum.any?(hooks, &match?({_, :compile, _}, &1))
-          _ -> false
+          {:port_specs, _} ->
+            true
+
+          {hooks, list} when hooks in [:pre_hooks, :post_hooks] and is_list(list) ->
+            Enum.any?(list, compile_hook?)
+
+          {:provider_hooks, list} when is_list(list) ->
+            Enum.any?(for({_, hooks} <- list, is_list(hooks), hook <- hooks, do: hook), &match?({_, {:pc, _}}, &1))
+
+          {:plugins, list} when is_list(list) ->
+            Enum.any?(list, &(&1 == :pc or match?({:pc, _}, &1)))
+
+          _ ->
+            false
         end)
 
       %{
@@ -176,7 +352,7 @@ info =
         "elixirc_opts_etf" => "",
         "app_spec_etf" => "",
         "compilers" => [],
-        "native" => native,
+        "native" => if(native, do: %{"precompiled" => [], "source" => %{"kind" => "rebar3"}}),
         "deps" =>
           for dep <- (case List.keyfind(config, :deps, 0) do
                         {:deps, ds} -> ds
@@ -200,5 +376,9 @@ info =
     other ->
       %{"build_tool" => other, "app" => to_string(hex_meta["app"] || ""), "deps" => []}
   end
+
+# The NIF version precompiled artifacts may be at most: this BEAM's, the
+# toolchain's OTP, which every platform shares.
+info = Map.put(info, "nif_version", to_string(:erlang.system_info(:nif_version)))
 
 File.write!(out, JSON.encode!(info))

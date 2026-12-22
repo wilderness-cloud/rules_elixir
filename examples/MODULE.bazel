@@ -10,6 +10,20 @@ bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_shell", version = "0.6.1")
 
+# C for the NIFs nifs/ builds from source comes from pinned zig toolchains.
+# .bazelrc turns off auto-detection of the host's compiler.
+bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
+
+zig = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
+use_repo(zig, "zig_sdk")
+
+register_toolchains(
+    "@zig_sdk//toolchain:linux_amd64_gnu.2.31",
+    "@zig_sdk//toolchain:linux_arm64_gnu.2.31",
+    "@zig_sdk//toolchain:darwin_amd64",
+    "@zig_sdk//toolchain:darwin_arm64",
+)
+
 elixir = use_extension("@rules_elixir//elixir:extensions.bzl", "elixir")
 elixir.toolchain(
     elixir_sha256 = "6f8aa7149d1ff24d048c5bcfc8c4e37e463faef7e8ae8f5ea105c95f7d4f3c9a",
@@ -34,6 +48,19 @@ elixir.lock(
     lockfile = "//path_deps/storefront:mix.lock",
     mix_exs = "//path_deps/storefront:mix.exs",
 )
+elixir.lock(
+    name = "nifs_deps",
+    lockfile = "//nifs:mix.lock",
+    mix_exs = "//nifs:mix.exs",
+)
+
+# exqlite publishes precompiled NIFs, which rules_elixir fetches by default (as
+# Mix does). Here it builds from its Makefile instead, as argon2_elixir must.
+elixir.override(
+    app = "exqlite",
+    lock = "nifs_deps",
+    native = "source",
+)
 
 # elixir_deps: lock-agnostic labels for shared libraries (path_deps/catalog).
 use_repo(
@@ -41,6 +68,7 @@ use_repo(
     "elixir_deps",
     "elixir_toolchains",
     "inventory_deps",
+    "nifs_deps",
     "storefront_deps",
 )
 

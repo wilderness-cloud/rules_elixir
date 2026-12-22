@@ -2,7 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//elixir/private:repositories.bzl", "PLATFORMS", "host_platform")
-load("//elixir/private/hex:recipes.bzl", "MAKE_TRIPLES", "RUSTLER_TRIPLES", "parse_checksum_file")
+load("//elixir/private/hex:native.bzl", "MAKE_TRIPLES", "RUSTLER_TRIPLES", "parse_checksum_file")
 
 def _host_platform_test(ctx):
     env = unittest.begin(ctx)

@@ -12,6 +12,9 @@
 #   strict_deps BUILD deps that disagree with mix.exs fail, with the fix
 #   project     the deps mix.exs declares, per env, as the hub's mix.bzl gets
 #               them (the repository rule's script, not the driver)
+#   inspect     what a fetched package's NIF needs: precompiled artifacts
+#               (cc_precompiler, rustler_precompiled) or how it builds
+#               (elixir_make, cargo) — the package repos' script
 #   test        ExUnit passes and fails as it should; tag filters; a broken
 #               test file fails; LCOV coverage with ignore_modules honoured
 #   run         elixir_run_test passes, and fails on Mix.raise
@@ -69,20 +72,29 @@ sandbox() {
   mv "$root/apps/demo/broken_test.exs.txt" "$root/broken_test.exs"
 
   local common='"app": "demo", "project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "env_vars": {}'
-  compile_spec() { # compile_spec <deps_apps> <build_deps_apps> [<erlc_opts_etf>]
+  compile_spec() { # compile_spec <deps_apps> <build_deps_apps> [<erlc_opts_etf>] [<priv pairs>]
     printf '{%s, "version": "0.1.0", "language": "elixir", "out": "%s", "code_paths": [],
       "elixir_srcs": ["apps/demo/lib/demo.ex"], "erlang_srcs": ["apps/demo/src/demo_erl.erl"],
       "leex_srcs": ["apps/demo/src/demo_lexer.xrl"], "yecc_srcs": ["apps/demo/src/demo_parser.yrl"], "include_dirs": [], "app_src": null, "mix_env": "prod",
       "erlc_opts_etf": "%s", "elixirc_opts_etf": "", "app_spec_etf": "", "mod": "",
       "extra_applications": ["logger"], "included_applications": [], "deps_apps": %s,
-      "build_deps_apps": %s, "strict_deps": true, "optional_deps_apps": [], "priv": [],
+      "build_deps_apps": %s, "strict_deps": true, "optional_deps_apps": [], "priv": %s,
       "include_files": [], "config": {"entry": "apps/demo/config/config.exs", "env": "prod"},
-      "warnings_as_errors": true, "mix_compilers": []}' "$common" "$out" "${3:-}" "$1" "$2"
+      "warnings_as_errors": true, "mix_compilers": []}' "$common" "$out" "${3:-}" "$1" "$2" "${4:-[]}"
   }
   compile_spec '["jason"]' '["esbuild"]' >"$root/compile.json"
   compile_spec '["esbuild"]' '[]' >"$root/compile_drift.json"
   # erlc_options: [] (Mix's default; "g2o=" is []'s ETF).
   compile_spec '["jason"]' '["esbuild"]' 'g2o=' >"$root/compile_erlc_opts.json"
+  # priv/: a file renamed, and a directory (nif_make's tree artifact) merged
+  # in. The sandbox has a tree artifact's files as symlinks to the real ones.
+  mkdir -p "$root/bazel-out/k8-fastbuild/bin/native/sub" "$work/real_native/$1"
+  printf 'nif\n' >"$work/real_native/$1/demo_nif.so"
+  printf 'data\n' >"$work/real_native/$1/data.txt"
+  ln -s "$work/real_native/$1/demo_nif.so" "$root/bazel-out/k8-fastbuild/bin/native/demo_nif.so"
+  ln -s "$work/real_native/$1/data.txt" "$root/bazel-out/k8-fastbuild/bin/native/sub/data.txt"
+  compile_spec '["jason"]' '["esbuild"]' '' \
+    '[["bazel-out/k8-fastbuild/bin/native", "."], ["apps/demo/mix.exs", "renamed.exs"]]' >"$root/compile_priv.json"
 
   # A Hex package under a project built for test, as beam_app's spec has it
   # with dep_env = "prod".
@@ -184,11 +196,18 @@ check "compiles a dependency under a test project" drive "$s1" compile env_dep.j
 # (:prod), the MIX_ENV variable and the config are the project's.
 check "a dependency sees Mix.env() :prod, MIX_ENV=test and config_env() :test" \
   elixir -pa "$s1/$dep_out/ebin" -e '{:prod, "test", :test} = EnvDep.seen()'
-# Mix adds :debug_info to the project's erlc_options, [] by default.
-s3="$(sandbox 3)"
-check "compiles with erlc_options: []" drive "$s3" compile compile_erlc_opts.json
+# Mix adds :debug_info to the project's erlc_options, [] by default. (Fresh
+# sandboxes: compiling over existing beams warns, and warnings are errors.)
+s_erlc="$(sandbox erlc)"
+check "compiles with erlc_options: []" drive "$s_erlc" compile compile_erlc_opts.json
 check "Erlang modules keep debug info under erlc_options: [], as Mix's do" \
-  elixir -e "{:ok, {_, [debug_info: {:debug_info_v1, _, {code, _}}]}} = :beam_lib.chunks(~c\"$s3/$out/ebin/demo_erl.beam\", [:debug_info]); true = is_list(code)"
+  elixir -e "{:ok, {_, [debug_info: {:debug_info_v1, _, {code, _}}]}} = :beam_lib.chunks(~c\"$s_erlc/$out/ebin/demo_erl.beam\", [:debug_info]); true = is_list(code)"
+s_priv="$(sandbox priv)"
+check "compiles with a directory among priv's sources" drive "$s_priv" compile compile_priv.json
+check "a priv directory's contents merge into priv/, beside a renamed file" \
+  test -f "$s_priv/$out/priv/demo_nif.so" -a -f "$s_priv/$out/priv/sub/data.txt" -a -f "$s_priv/$out/priv/renamed.exs"
+check "files, not the sandbox's symlinks, land in priv/" \
+  test ! -L "$s_priv/$out/priv/demo_nif.so" -a ! -L "$s_priv/$out/priv/sub/data.txt"
 
 # ── project ─────────────────────────────────────────────────────────────────
 echo "project"
@@ -272,6 +291,120 @@ check ".formatter.exs inputs as Bazel globs, import_deps, plugins" facts '
   if srcs != want, do: raise("got #{inspect(srcs)}")'
 printf 'defmodule Reads.MixProject do\n  use Mix.Project\n  def project, do: [app: :reads, version: File.read!("VERSION")]\nend\n' >"$project/mix.exs"
 check "a mix.exs reading another file fails, naming it" fails_saying "VERSION" project_exs
+
+# ── inspect ─────────────────────────────────────────────────────────────────
+# What a fetched package's native half needs (the repository rule's script):
+# what it publishes precompiled, and how it builds otherwise.
+echo "inspect"
+pkgs="$work/pkgs"
+# package <name> <project keywords>: a Hex-like package with that mix.exs.
+package() {
+  mkdir -p "$pkgs/$1/lib" "$pkgs/$1/_rules_elixir"
+  printf 'defmodule P.%s.MixProject do\n  use Mix.Project\n  @version "0.2.0"\n  def project, do: [app: :%s, version: @version, %s]\nend\n' \
+    "$(printf '%s' "${1:0:1}" | tr '[:lower:]' '[:upper:]')${1:1}" "$1" "$2" >"$pkgs/$1/mix.exs"
+}
+inspect_pkg() { elixir "$driver/../hex/inspect.exs" "$pkgs/$1" "$pkgs/$1.json" mix "$1"; }
+# native <package> <elixir assertions on `native`>: passes unless they raise.
+native() { elixir -e "native = \"$pkgs/$1.json\" |> File.read!() |> JSON.decode!() |> Map.fetch!(\"native\"); $2"; }
+
+package make_pre 'compilers: [:elixir_make] ++ Mix.compilers(), make_targets: ["all"],
+    make_env: fn -> %{"DIR" => Missing.Dep.dir()} end,
+    make_precompiler: {:nif, CCPrecompiler},
+    make_precompiler_url: "https://example.com/v#{@version}/@{artefact_filename}"'
+printf '%%{}\n' >"$pkgs/make_pre/checksum.exs"
+check "cc_precompiler: reads its URL; a make_env calling its deps doesn't stop it" inspect_pkg make_pre
+check "cc_precompiler: precompiled from make_precompiler_url, Makefile as the fallback" native make_pre '
+  %{"precompiled" => [%{"kind" => "make", "checksum_file" => "checksum.exs",
+                        "url" => "https://example.com/v0.2.0/@{artefact_filename}"}],
+    "source" => %{"kind" => "make", "targets" => ["all"], "env_resolved" => false}} = native'
+
+check "the toolchain OTP's NIF version, the most a precompiled NIF may be" \
+  elixir -e "%{\"nif_version\" => v} = \"$pkgs/make_pre.json\" |> File.read!() |> JSON.decode!(); ^v = to_string(:erlang.system_info(:nif_version))"
+
+package make_src 'compilers: [:elixir_make] ++ Mix.compilers(), make_cwd: "c_src", make_env: %{"A" => 1},
+    make_targets: ["all"], make_args: ["-j1", "V=1"]'
+inspect_pkg make_src >/dev/null 2>&1
+check "elixir_make, nothing published: the Makefile, make_cwd, make_env, make_args after the targets" native make_src '
+  %{"precompiled" => [], "source" => %{"kind" => "make", "makefile" => "Makefile", "cwd" => "c_src",
+                                       "targets" => ["all", "-j1", "V=1"], "env" => %{"A" => "1"}, "env_resolved" => true}} = native'
+
+# As elixir_make: make_force_build, or a -dev version, builds from source
+# whatever is published.
+package forced 'compilers: [:elixir_make] ++ Mix.compilers(), make_force_build: true,
+    make_precompiler: {:nif, CCPrecompiler}, make_precompiler_url: "https://example.com/@{artefact_filename}"'
+printf '%%{}\n' >"$pkgs/forced/checksum.exs"
+inspect_pkg forced >/dev/null 2>&1
+check "make_force_build: the Makefile, not what's published" native forced '
+  %{"precompiled" => [], "source" => %{"kind" => "make"}} = native'
+mkdir -p "$pkgs/dev_ver/lib"
+printf 'defmodule DevVer.MixProject do\n  use Mix.Project\n  def project, do: [app: :dev_ver, version: "0.3.0-dev", compilers: [:elixir_make] ++ Mix.compilers(), make_precompiler: {:nif, CCPrecompiler}, make_precompiler_url: "https://example.com/@{artefact_filename}"]\nend\n' >"$pkgs/dev_ver/mix.exs"
+printf '%%{}\n' >"$pkgs/dev_ver/checksum.exs"
+inspect_pkg dev_ver >/dev/null 2>&1
+check "a -dev version: the Makefile, not what's published" native dev_ver '
+  %{"precompiled" => [], "source" => %{"kind" => "make"}} = native'
+
+package rust_pre 'deps: []'
+cat >"$pkgs/rust_pre/lib/impl.ex" <<'EX'
+defmodule RustPre.Impl do
+  version = Mix.Project.config()[:version]
+  use RustlerPrecompiled, otp_app: :rust_pre, crate: "rust_pre", version: version,
+    base_url: "https://example.com/rust_pre/releases/download/v#{version}"
+end
+EX
+printf '%%{}\n' >"$pkgs/rust_pre/checksum-Elixir.RustPre.Impl.exs"
+inspect_pkg rust_pre >/dev/null 2>&1
+check "rustler_precompiled: base_url as a template on the version" native rust_pre '
+  %{"precompiled" => [%{"kind" => "rustler", "checksum_files" => ["checksum-Elixir.RustPre.Impl.exs"],
+                        "base_url" => "https://example.com/rust_pre/releases/download/v{version}"}],
+    "source" => nil} = native'
+
+package rust_link 'deps: []'
+printf 'defmodule RustLink.Impl do\n  use RustlerPrecompiled, otp_app: :rust_link, crate: "x", base_url: url()\nend\n' >"$pkgs/rust_link/lib/impl.ex"
+printf '%%{}\n' >"$pkgs/rust_link/checksum-Elixir.RustLink.Impl.exs"
+# Hex sorts links by name, so a Changelog's github.com URL comes first.
+printf '{<<"links">>,[{<<"Changelog">>,<<"https://github.com/o/rust_link/blob/main/CHANGELOG.md">>},{<<"GitHub">>,<<"https://github.com/o/rust_link/">>}]}.\n' >"$pkgs/rust_link/_rules_elixir/metadata.config"
+inspect_pkg rust_link >/dev/null 2>&1
+check "rustler_precompiled: a computed base_url falls back to the GitHub link's releases" native rust_link '
+  %{"precompiled" => [%{"base_url" => "https://github.com/o/rust_link/releases/download/v{version}"}]} = native'
+
+package rust_src 'deps: []'
+printf 'defmodule RustSrc.Native do\n  use Rustler, otp_app: :rust_src, crate: "rust_src"\nend\n' >"$pkgs/rust_src/lib/native.ex"
+mkdir -p "$pkgs/rust_src/native/rust_src" && printf '[package]\nname = "rust_src"\n' >"$pkgs/rust_src/native/rust_src/Cargo.toml"
+inspect_pkg rust_src >/dev/null 2>&1
+check "rustler without precompiled artifacts: cargo, which fails at fetch time" native rust_src '
+  %{"precompiled" => [], "source" => %{"kind" => "cargo"}} = native'
+
+# rustler_precompiled itself: `use Rustler` in a quote, for forced builds, and
+# no crate of its own.
+package rustler_lib 'deps: []'
+printf 'defmodule RustlerLib do\n  defmacro __using__(opts) do\n    quote do\n      use Rustler, unquote(opts)\n    end\n  end\nend\n' >"$pkgs/rustler_lib/lib/rustler_lib.ex"
+inspect_pkg rustler_lib >/dev/null 2>&1
+check "a library mentioning use Rustler, with no crate, builds nothing" native rustler_lib 'nil = native'
+
+package plain 'deps: []'
+inspect_pkg plain >/dev/null 2>&1
+check "no native code: nothing" native plain 'nil = native'
+
+# rebar3: each way a package builds outside rebar3's compile, which fails at
+# fetch time rather than shipping without its NIF.
+rebar_pkg() { # rebar_pkg <name> <rebar.config terms>
+  mkdir -p "$pkgs/$1/src" "$pkgs/$1/_rules_elixir"
+  printf '{application, %s, [{vsn, "1.0.0"}]}.\n' "$1" >"$pkgs/$1/src/$1.app.src"
+  printf '%s\n' "$2" >"$pkgs/$1/rebar.config"
+  elixir "$driver/../hex/inspect.exs" "$pkgs/$1" "$pkgs/$1.json" rebar3 "$1" >/dev/null 2>&1
+}
+rebar_pkg r_hook2 '{pre_hooks, [{compile, "make -C c_src"}]}.'
+rebar_pkg r_hook3 '{pre_hooks, [{"(linux|darwin)", compile, "make -C c_src"}]}.'
+rebar_pkg r_post '{post_hooks, [{app_compile, "make"}]}.'
+rebar_pkg r_pc '{plugins, [pc]}.
+{provider_hooks, [{post, [{compile, {pc, compile}}]}]}.'
+rebar_pkg r_plain '{erl_opts, [debug_info]}.
+{pre_hooks, [{eunit, "echo not a build"}]}.'
+for p in r_hook2 r_hook3 r_post r_pc; do
+  check "rebar3 $(sed -n 1p "$pkgs/$p/rebar.config"): rebar3, which fails at fetch time" \
+    native "$p" '%{"source" => %{"kind" => "rebar3"}} = native'
+done
+check "rebar3 with no compile hook: nothing" native r_plain 'nil = native'
 
 # ── test ────────────────────────────────────────────────────────────────────
 echo "test"
