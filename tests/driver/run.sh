@@ -349,9 +349,17 @@ check "rustler_precompiled: a computed base_url falls back to the package's GitH
 
 package rust_src 'deps: []'
 printf 'defmodule RustSrc.Native do\n  use Rustler, otp_app: :rust_src, crate: "rust_src"\nend\n' >"$pkgs/rust_src/lib/native.ex"
+mkdir -p "$pkgs/rust_src/native/rust_src" && printf '[package]\nname = "rust_src"\n' >"$pkgs/rust_src/native/rust_src/Cargo.toml"
 inspect_pkg rust_src >/dev/null 2>&1
 check "rustler without precompiled artifacts: cargo, which fails at fetch time" native rust_src '
   %{"precompiled" => [], "source" => %{"kind" => "cargo"}} = native'
+
+# rustler_precompiled itself: `use Rustler` in a quote, for forced builds, and
+# no crate of its own.
+package rustler_lib 'deps: []'
+printf 'defmodule RustlerLib do\n  defmacro __using__(opts) do\n    quote do\n      use Rustler, unquote(opts)\n    end\n  end\nend\n' >"$pkgs/rustler_lib/lib/rustler_lib.ex"
+inspect_pkg rustler_lib >/dev/null 2>&1
+check "a library mentioning use Rustler, with no crate, builds nothing" native rustler_lib 'nil = native'
 
 package plain 'deps: []'
 inspect_pkg plain >/dev/null 2>&1

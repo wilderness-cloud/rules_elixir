@@ -114,9 +114,13 @@ mix_native = fn config, compilers ->
       &is_nil/1
     )
 
+  # A package that builds a Rust NIF ships its crate. Mentioning Rustler isn't
+  # enough: rustler_precompiled's own __using__ has `use Rustler` for when a
+  # user forces a build, and builds nothing itself.
   uses_rustler =
-    :rustler in compilers or
-      Enum.any?(Path.wildcard("lib/**/*.ex"), &(File.read!(&1) =~ ~r/\buse Rustler\b(?!Precompiled)/))
+    Path.wildcard("**/Cargo.toml") != [] and
+      (:rustler in compilers or
+         Enum.any?(Path.wildcard("lib/**/*.ex"), &(File.read!(&1) =~ ~r/\buse Rustler\b(?!Precompiled)/)))
 
   source =
     cond do
