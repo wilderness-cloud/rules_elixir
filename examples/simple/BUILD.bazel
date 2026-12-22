@@ -1,0 +1,47 @@
+# The smallest project: one OTP application, its tests, a format check, and a
+# shell on it.
+#
+#   bazel test //simple/...    ≡ mix test && mix format --check-formatted
+#   bazel run //simple:iex     ≡ iex -S mix
+
+load(
+    "@rules_elixir//elixir:defs.bzl",
+    "elixir_app",
+    "elixir_format_test",
+    "elixir_iex",
+    "elixir_test",
+)
+
+elixir_app(
+    name = "greeter",
+    srcs = glob(["lib/**/*.ex"]),
+    extra_applications = ["logger"],
+    mix_exs = "mix.exs",
+    version = "0.1.0",
+)
+
+elixir_test(
+    name = "test",
+    size = "small",
+    srcs = glob(["test/**/*_test.exs"]),
+    app = ":greeter",
+    mix_exs = "mix.exs",
+    test_helper = "test/test_helper.exs",
+)
+
+elixir_format_test(
+    name = "format",
+    size = "small",
+    srcs = glob([
+        "*.exs",  # .formatter.exs too: Bazel globs match dotfiles
+        "lib/**",
+        "test/**",
+    ]),
+    mix_exs = "mix.exs",
+)
+
+elixir_iex(
+    name = "iex",
+    app = ":greeter",
+    mix_exs = "mix.exs",
+)

@@ -1,0 +1,19 @@
+# A library used as a path dependency (`{:catalog, path: "../catalog"}`).
+#
+# It has no mix.lock of its own: as under Mix, its Hex deps are whatever the
+# app using it locked. @elixir_deps//:jason resolves to the jason of the root
+# target's hub (`hub = ...` on the storefront's targets).
+
+load("@rules_elixir//elixir:defs.bzl", "elixir_app")
+
+exports_files(["mix.exs"])
+
+elixir_app(
+    name = "catalog",
+    srcs = glob(["lib/**/*.ex"]),
+    extra_applications = ["logger"],
+    mix_exs = "mix.exs",
+    version = "0.1.0",
+    visibility = ["//visibility:public"],
+    deps = ["@elixir_deps//:jason"],
+)

@@ -1,0 +1,5 @@
+ignore_directories([
+    # Mix's output, when the app is also run with Mix.
+    "_build",
+    "deps",
+])

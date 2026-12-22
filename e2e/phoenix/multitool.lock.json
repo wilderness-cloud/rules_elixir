@@ -1,0 +1,71 @@
+{
+  "$schema": "https://raw.githubusercontent.com/theoremlp/rules_multitool/main/lockfile.schema.json",
+  "esbuild": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.25.4.tgz",
+        "file": "package/bin/esbuild",
+        "sha256": "387f77dd2ed4f66ab2b02150943554c6131431a7df36a62191112ec21453f009",
+        "os": "linux",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "archive",
+        "url": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.25.4.tgz",
+        "file": "package/bin/esbuild",
+        "sha256": "987dfa55a81204e13e9d339e67bed8762db1af0906ba17b04cf8148b27bc1f0b",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "archive",
+        "url": "https://registry.npmjs.org/@esbuild/darwin-x64/-/darwin-x64-0.25.4.tgz",
+        "file": "package/bin/esbuild",
+        "sha256": "753fb829d8245a78b3fac7aea07a499306fbc6fd47243aa02b76896fc580405a",
+        "os": "macos",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "archive",
+        "url": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.25.4.tgz",
+        "file": "package/bin/esbuild",
+        "sha256": "08e2df29ec7df9c08988beeb65428cadaa28c22a7dcdfcb11ac280b810308b5c",
+        "os": "macos",
+        "cpu": "arm64"
+      }
+    ]
+  },
+  "tailwindcss": {
+    "binaries": [
+      {
+        "kind": "file",
+        "url": "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.3/tailwindcss-linux-x64",
+        "sha256": "dc61b3ac6b8c9ca874c0cc4c57b2409791a64c5540404ca5f5367360babc313a",
+        "os": "linux",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.3/tailwindcss-linux-arm64",
+        "sha256": "55fd0b241214eff3de1e8ee4f22796662f2d2e7a49bcfca7477cfd0bac398195",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.3/tailwindcss-macos-x64",
+        "sha256": "7922e0953f2110c05976e3bf58f14e643d90427575e766b7d433f5f80cbee7e1",
+        "os": "macos",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.3/tailwindcss-macos-arm64",
+        "sha256": "cdf646702987a743464dff4d9c60fd4480d1c1e73dd819a9a67f1078815dce9d",
+        "os": "macos",
+        "cpu": "arm64"
+      }
+    ]
+  }
+}

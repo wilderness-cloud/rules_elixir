@@ -1,0 +1,55 @@
+"""A stock Phoenix app (`mix phx.new shop --database sqlite3`, Phoenix 1.8.19),
+built, tested and released by Bazel. Nothing in the generated project was
+changed; BUILD.bazel, this file and multitool.lock.json were added."""
+
+bazel_dep(name = "rules_elixir", version = "0.0.0")
+local_path_override(
+    module_name = "rules_elixir",
+    path = "../..",
+)
+
+bazel_dep(name = "platforms", version = "1.1.0")
+
+# C for the NIFs Hex packages build from source (exqlite) comes from pinned
+# zig toolchains, which cross-compile to every target from any host.
+# .bazelrc turns off auto-detection of the host's compiler.
+bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
+
+zig = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
+use_repo(zig, "zig_sdk")
+
+register_toolchains(
+    "@zig_sdk//toolchain:linux_amd64_gnu.2.31",
+    "@zig_sdk//toolchain:linux_arm64_gnu.2.31",
+    "@zig_sdk//toolchain:darwin_amd64",
+    "@zig_sdk//toolchain:darwin_arm64",
+)
+
+# The esbuild and tailwind binaries config/config.exs names (versions and
+# checksums in multitool.lock.json) instead of `mix esbuild.install`.
+bazel_dep(name = "rules_multitool", version = "1.11.1")
+
+multitool = use_extension("@rules_multitool//multitool:extension.bzl", "multitool")
+multitool.hub(lockfile = "//:multitool.lock.json")
+use_repo(multitool, "multitool")
+
+elixir = use_extension("@rules_elixir//elixir:extensions.bzl", "elixir")
+elixir.toolchain(
+    elixir_sha256 = "6f8aa7149d1ff24d048c5bcfc8c4e37e463faef7e8ae8f5ea105c95f7d4f3c9a",
+    elixir_version = "1.20.1",
+    otp_sha256 = {
+        "linux_amd64": "2cfca446976fc61962585a1c77e5d11ddb6f5fed83e84668a2c4acfaad60d22e",
+        "linux_arm64": "5d344f2ef455cfa15ad3112ce3aaecc8fa0d97532b2f106df46bc1701bc02c27",
+        "macos_amd64": "bac2e78f48c30ecfdbe2b2ea219856f0225530f978b344ef8bbd6a8f7e5f58c0",
+        "macos_arm64": "579af3bb043e0692503f7f24c6e65b620bdf1802a13567a7247d1d18f1ec5470",
+    },
+    otp_version = "29.1.2",
+)
+elixir.lock(
+    name = "shop_deps",
+    lockfile = "//:mix.lock",
+    mix_exs = "//:mix.exs",
+)
+use_repo(elixir, "elixir_toolchains", "shop_deps")
+
+register_toolchains("@elixir_toolchains//:all")

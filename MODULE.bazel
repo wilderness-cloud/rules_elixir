@@ -24,8 +24,18 @@ Mix.Release's boot/sys.config builders) are used as plain libraries.
 module(
     name = "rules_elixir",
     version = "0.0.0",
+    # The only Bazel it is tested on (CI); REPO.bazel's ignore_directories needs 8+.
+    bazel_compatibility = [">=9.0.0"],
 )
 
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "rules_cc", version = "0.2.17")
+
+# Everything else lives in the workspaces that exercise the rules:
+#
+#   elixir/test/   unit tests of the rules' pure Starlark (this workspace)
+#   tests/driver/  the driver behind every action and test, run without Bazel
+#   examples/      one workspace, a package per feature
+#   e2e/<name>/    whole projects as users have them: a stock Phoenix app, an
+#                  Ash app on Postgres, the README's quick start (smoke)

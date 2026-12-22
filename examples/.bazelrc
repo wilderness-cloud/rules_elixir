@@ -1,0 +1,4 @@
+import %workspace%/../tools/preset.bazelrc
+
+# Personal settings (disk cache, ...). Gitignored.
+try-import %workspace%/user.bazelrc

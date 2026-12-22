@@ -1,11 +1,24 @@
 # lint     buildifier over every Starlark file
 # driver   the driver behind every action and test, exercised without Bazel
+# test     `bazel test //...` in every workspace, then its test.sh if it has one:
+#            .            the rules, with Starlark unit tests (elixir/test)
+#            examples     one package per feature
+#            e2e/*        whole projects as users have them (smoke, phoenix, ash)
+#          Linux always. macOS on branches named *macos*, or when dispatched
+#          with macos ticked: its runner minutes cost ten times as much.
+# ci       one stable check for branch protection, whatever the matrix holds
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the workspaces on macOS
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -37,3 +50,65 @@ jobs:
           elixir-version: "1.20.1"
           version-type: strict
       - run: tests/driver/run.sh
+
+  matrix:
+    name: matrix
+    runs-on: ubuntu-latest
+    outputs:
+      os: ${{ steps.os.outputs.os }}
+    steps:
+      - id: os
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          MACOS: ${{ inputs.macos }}
+        run: |
+          if [[ "$BRANCH" == *macos* || "$MACOS" == "true" ]]; then
+            echo 'os=["ubuntu-latest", "macos-15"]' >>"$GITHUB_OUTPUT"
+          else
+            echo 'os=["ubuntu-latest"]' >>"$GITHUB_OUTPUT"
+          fi
+
+  test:
+    name: ${{ matrix.workspace.path }} (${{ matrix.os }})
+    needs: matrix
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.matrix.outputs.os) }}
+        workspace:
+          - { path: ".", key: rules }
+          - { path: examples, key: examples }
+          - { path: e2e/smoke, key: e2e-smoke }
+          - { path: e2e/phoenix, key: e2e-phoenix }
+          - { path: e2e/ash, key: e2e-ash }
+    defaults:
+      run:
+        working-directory: ${{ matrix.workspace.path }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: bazel-contrib/setup-bazel@e1614ab8b64f375e8e1d6885bc7d47f72e8bd0b1 # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ matrix.workspace.key }}
+          repository-cache: true
+          module-root: ${{ matrix.workspace.path }}
+      - name: bazel test //...
+        run: bazel test --config=ci //...
+      - name: test.sh
+        if: hashFiles(format('{0}/test.sh', matrix.workspace.path)) != ''
+        run: ./test.sh
+
+  ci:
+    name: ci
+    if: always()
+    needs: [lint, driver, test]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do
+            [[ "$r" == success ]] || { echo "a required job did not succeed" >&2; exit 1; }
+          done

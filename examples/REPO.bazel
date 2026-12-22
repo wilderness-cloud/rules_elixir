@@ -1,0 +1,5 @@
+ignore_directories([
+    # Mix's own output, when an example is also run with Mix.
+    "**/_build",
+    "**/deps",
+])

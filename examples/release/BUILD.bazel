@@ -1,0 +1,42 @@
+# An OTP release: what `MIX_ENV=prod mix release` writes to
+# _build/prod/rel/clock, assembled without Mix.
+#
+#   bazel build //release            the release directory
+#   bazel run //release -- eval 'IO.puts(:hi)'
+
+load("@rules_elixir//elixir:defs.bzl", "elixir_app", "elixir_config", "elixir_release")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+elixir_config(
+    name = "config",
+    srcs = ["config/config.exs"],
+    entry = "config/config.exs",
+    runtime = "config/runtime.exs",
+)
+
+elixir_app(
+    name = "clock",
+    srcs = glob(["lib/**/*.ex"]),
+    config = ":config",
+    extra_applications = ["logger"],
+    mix_exs = "mix.exs",
+    mod = "Clock.Application",
+    version = "0.1.0",
+)
+
+# mix.exs `releases: [clock: ...]` and rel/ (env.sh.eex) shape it.
+elixir_release(
+    name = "release",
+    app = ":clock",
+    config = ":config",
+    mix_exs = "mix.exs",
+    rel = glob(["rel/**"]),
+)
+
+sh_test(
+    name = "release_test",
+    size = "small",
+    srcs = ["release_test.sh"],
+    data = [":release"],
+    env = {"RELEASE": "$(rootpath :release)"},
+)

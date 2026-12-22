@@ -1,0 +1,7 @@
+{application, calc, [
+    {description, "Integer arithmetic, parsed with leex and yecc"},
+    {vsn, "0.1.0"},
+    {registered, []},
+    {applications, [kernel, stdlib]},
+    {env, []}
+]}.

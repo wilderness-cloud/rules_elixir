@@ -1,0 +1,56 @@
+# Config, as Mix has it. A root target (`config = ...`) compiles its whole
+# graph against config/config.exs for its Mix env, so `flags` is compiled once
+# for the test (MIX_ENV=test) and once for :prod_greeting (MIX_ENV=prod).
+# config/runtime.exs is read when the system starts, as `mix test` reads it.
+
+load(
+    "@rules_elixir//elixir:defs.bzl",
+    "elixir_app",
+    "elixir_config",
+    "elixir_run_test",
+    "elixir_test",
+)
+
+elixir_config(
+    name = "config",
+    srcs = glob(
+        ["config/*.exs"],
+        exclude = ["config/runtime.exs"],
+    ),
+    entry = "config/config.exs",
+    runtime = "config/runtime.exs",
+)
+
+elixir_app(
+    name = "flags",
+    srcs = glob(["lib/**/*.ex"]),
+    config = ":config",
+    extra_applications = ["logger"],
+    mix_exs = "mix.exs",
+    version = "0.1.0",
+)
+
+elixir_test(
+    name = "test",
+    size = "small",
+    srcs = glob(["test/**/*_test.exs"]),
+    app = ":flags",
+    config = ":config",
+    env = {"FLAGS_REGION": "eu-west"},
+    mix_exs = "mix.exs",
+    test_helper = "test/test_helper.exs",
+)
+
+# `MIX_ENV=prod mix run -e '...'`.
+elixir_run_test(
+    name = "prod_greeting",
+    size = "small",
+    app = ":flags",
+    config = ":config",
+    expr = """
+    "hello from prod" = Flags.greeting()
+    "local" = Flags.region()
+    """,
+    mix_env = "prod",
+    mix_exs = "mix.exs",
+)
