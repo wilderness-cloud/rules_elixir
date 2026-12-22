@@ -22,6 +22,23 @@ load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "CC_TOOLCHAIN_ATTRS", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load(":beam_app.bzl", "CONFIG_FLAG", "ENV_FLAG", "HUB_FLAG", "ROOT_FLAGS")
+
+def _one_config_impl(_settings, _attr):
+    return {
+        CONFIG_FLAG: str(Label("//elixir/settings:no_config")),
+        ENV_FLAG: "prod",
+        HUB_FLAG: "",
+    }
+
+# A NIF reads neither the Mix env nor the config (elixir_make runs it in :prod
+# whatever the parent's env): build it once for every app, test and release
+# that has it in priv/, not once per configuration they're built in.
+_one_config = transition(
+    implementation = _one_config_impl,
+    inputs = [],
+    outputs = ROOT_FLAGS,
+)
 
 def _sh(s):
     return "'" + s.replace("'", "'\\''") + "'"
@@ -179,7 +196,12 @@ fi
 list_priv() {{ if [ -d "$work/src/priv" ]; then (cd "$work/src/priv" && find . -type f | sort); fi; }}
 list_priv > "$work/priv.before"
 
-(cd "$work/src"/{cwd} && "$make" -f {makefile} "$@")
+# Quiet unless it fails: Bazel shows a passing action's output as noise.
+if ! (cd "$work/src"/{cwd} && "$make" -f {makefile} "$@") >"$work/make.log" 2>&1; then
+  cat "$work/make.log" >&2
+  echo "rules_elixir: {label}: the Makefile failed (output above)" >&2
+  exit 1
+fi
 
 mkdir -p "$out"
 if [ -d "$work/app/priv" ]; then
@@ -234,6 +256,7 @@ fi
 
 nif_make = rule(
     implementation = _nif_make_impl,
+    cfg = _one_config,
     doc = "Runs a package's Makefile as elixir_make would; outputs what it puts in priv/.",
     attrs = {
         "srcs": attr.label_list(allow_files = True, doc = "The package's files."),
