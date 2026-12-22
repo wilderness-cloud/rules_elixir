@@ -25,6 +25,44 @@ load(":recipes.bzl", "MAKE_TRIPLES", "RECIPES", "RUSTLER_TRIPLES", "parse_checks
 
 _ELIXIR_APPS = ["elixir", "eex", "logger", "ex_unit", "iex", "mix"]
 
+# What the developer's shell may export that would change how the inspector's
+# VM boots or what Mix reads. rctx.execute inherits the client environment,
+# and None unsets a variable (Bazel 9). Bazel never sees these change, so an
+# inherited one would make the repository depend on the shell it was fetched
+# from — and these repositories are cached for every workspace on the machine.
+_UNSET_HOST_ENV = {name: None for name in [
+    "ELIXIR_ERL_OPTIONS",
+    "ERL_AFLAGS",
+    "ERL_COMPILER_OPTIONS",
+    "ERL_FLAGS",
+    "ERL_LIBS",
+    "ERL_ZFLAGS",
+    "HEX_HOME",
+    "HEX_MIRROR",
+    "HEX_OFFLINE",
+    "MIX_ARCHIVES",
+    "MIX_BUILD_PATH",
+    "MIX_BUILD_ROOT",
+    "MIX_DEPS_PATH",
+    "MIX_EXS",
+    "MIX_HOME",
+    "MIX_LOCKFILE",
+    "MIX_PATH",
+    "MIX_TARGET",
+    "MIX_XDG",
+]}
+
+# A GIT_DIR exported by a git hook (running Bazel from pre-push, say) would
+# point `git init .` at the developer's checkout instead of the repository.
+_UNSET_GIT_ENV = {name: None for name in [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_WORK_TREE",
+]}
+
 def _run_script(rctx, script, args, what):
     """Runs an .exs with the host BEAM toolchain, in the repository's directory."""
     host = host_platform(rctx.os)
@@ -34,7 +72,7 @@ def _run_script(rctx, script, args, what):
             # Only this OTP is fetched: the other labels are never resolved.
             erl = rctx.path(label)
     if erl == None:
-        fail("rules_elixir: this host is {}, which elixir.toolchain(otp_sha256 = ...) has no checksum for".format(host))
+        fail("rules_elixir: this host is {}, which elixir.toolchain(otp_sha256 = ...) has no checksum for".format(host), stack_trace = False)
 
     boot = str(erl.dirname.get_child("no_dot_erlang"))
     ex_lib = rctx.path(rctx.attr.elixir_version_file).dirname.get_child("lib")
@@ -45,7 +83,7 @@ def _run_script(rctx, script, args, what):
     cmd.extend(["-s", "elixir", "start_cli", "-extra", str(rctx.path(script))] + [str(a) for a in args])
     res = rctx.execute(
         cmd,
-        environment = {
+        environment = _UNSET_HOST_ENV | {
             "LANG": PLATFORMS[host].locale,
             "LC_ALL": PLATFORMS[host].locale,
             "MIX_ENV": "prod",
@@ -55,12 +93,12 @@ def _run_script(rctx, script, args, what):
         timeout = 300,
     )
     if res.return_code != 0:
-        fail("rules_elixir: {} failed:\n{}\n{}".format(what, res.stdout, res.stderr))
+        fail("rules_elixir: {} failed:\n{}\n{}".format(what, res.stdout, res.stderr), stack_trace = False)
 
 def _inspect(rctx):
     out = rctx.path("_rules_elixir/inspect.json")
     build_tools = ",".join(getattr(rctx.attr, "build_tools", []))
-    _run_script(rctx, rctx.attr._inspect, [rctx.path("."), out, build_tools], "inspecting " + rctx.attr.app)
+    _run_script(rctx, rctx.attr._inspect, [rctx.path("."), out, build_tools, rctx.attr.app], "inspecting " + rctx.attr.app)
     return json.decode(rctx.read(out))
 
 def _dep_label(hub, app):
@@ -104,7 +142,7 @@ def _apply_recipe(rctx):
             triple = RUSTLER_TRIPLES[plat]
             files = [f for f in sums if "-" + triple + "." in f]
             if not files:
-                fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple))
+                fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple), stack_trace = False)
             for f in files:
                 rctx.download(
                     url = rp.url.format(version = version, file = f),
@@ -131,7 +169,7 @@ def _apply_recipe(rctx):
             triple = MAKE_TRIPLES[plat]
             candidates = sorted([f for f in sums if "-" + triple + "-" in f])
             if not candidates:
-                fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple))
+                fail("rules_elixir: {} publishes no precompiled NIF for {}".format(rctx.attr.app, triple), stack_trace = False)
 
             # Highest NIF version listed (all are <= what OTP 26+ loads).
             f = candidates[-1]
@@ -213,8 +251,11 @@ alias(
         return
 
     if tool not in ["mix", "rebar3"]:
-        fail(("rules_elixir: {} builds with {}, which has no generated rule; give it a " +
-              "build_file with elixir.override(...)").format(app, tool))
+        fail(
+            ("rules_elixir: {} builds with {}, which has no generated rule; give it a " +
+             "build_file with elixir.override(...)").format(app, tool),
+            stack_trace = False,
+        )
 
     rule = "elixir_app" if tool == "mix" else "erlang_app"
     extra_priv = {str(k): v for k, v in rctx.attr.extra_priv.items()}
@@ -292,6 +333,11 @@ def _hex_package_impl(rctx):
     _write_graph(rctx, lock_deps, [d for d in rctx.attr.optional if d in lock_deps])
     _write_build(rctx, info, deps, build_deps, optional, recipe)
 
+    # Its content follows from the attributes alone (every download is pinned
+    # by checksum), so Bazel's repo contents cache keeps one copy for every
+    # workspace on the machine, and skips the inspection next time.
+    return rctx.repo_metadata(reproducible = True)
+
 hex_package = repository_rule(
     implementation = _hex_package_impl,
     attrs = {
@@ -339,22 +385,25 @@ def _git_checkout(rctx):
     """
     rev = rctx.attr.rev
     if len(rev) != 40:
-        fail("rules_elixir: {} is locked to {}, not a full commit hash; run `mix deps.update {}`".format(
-            rctx.attr.app,
-            repr(rev),
-            rctx.attr.app,
-        ))
+        fail(
+            "rules_elixir: {} is locked to {}, not a full commit hash; run `mix deps.update {}`".format(
+                rctx.attr.app,
+                repr(rev),
+                rctx.attr.app,
+            ),
+            stack_trace = False,
+        )
     for cmd in [
         ["git", "init", "-q", "."],
         ["git", "fetch", "-q", "--depth", "1", rctx.attr.url, rev],
         ["git", "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"],
     ]:
-        res = rctx.execute(cmd, timeout = 600)
+        res = rctx.execute(cmd, environment = _UNSET_GIT_ENV, timeout = 600)
         if res.return_code != 0:
-            fail("rules_elixir: fetching {}@{} failed ({}): {}".format(rctx.attr.url, rev, " ".join(cmd[:2]), res.stderr))
-    head = rctx.execute(["git", "rev-parse", "HEAD"]).stdout.strip()
+            fail("rules_elixir: fetching {}@{} failed ({}): {}".format(rctx.attr.url, rev, " ".join(cmd[:2]), res.stderr), stack_trace = False)
+    head = rctx.execute(["git", "rev-parse", "HEAD"], environment = _UNSET_GIT_ENV).stdout.strip()
     if head != rev:
-        fail("rules_elixir: {} checked out {} but mix.lock pins {}".format(rctx.attr.url, head, rev))
+        fail("rules_elixir: {} checked out {} but mix.lock pins {}".format(rctx.attr.url, head, rev), stack_trace = False)
     rctx.delete(".git")
 
 def _git_package_impl(rctx):
@@ -389,6 +438,9 @@ def _git_package_impl(rctx):
         if d["optional"]:
             optional.append(name)
     _write_build(rctx, info, deps, build_deps, optional)
+
+    # Pinned to a full commit hash (checked above) or an archive checksum.
+    return rctx.repo_metadata(reproducible = True)
 
 git_package = repository_rule(
     implementation = _git_package_impl,

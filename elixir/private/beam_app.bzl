@@ -65,7 +65,7 @@ def _priv_pairs(ctx):
     for f in ctx.files.priv:
         rel = _relative_to(f, ctx.label, ctx.attr.priv_prefix)
         if rel == None:
-            fail("{}: priv file {} is not under {}/".format(ctx.label, f.short_path, ctx.attr.priv_prefix))
+            fail("{}: priv file {} is not under {}/".format(ctx.label, f.short_path, ctx.attr.priv_prefix), stack_trace = False)
         pairs.append([f.path, rel])
     for target, dest in ctx.attr.extra_priv.items():
         files = target.files.to_list()
@@ -141,7 +141,7 @@ def _beam_app_impl(ctx):
         outputs.append(build_path)
 
     spec_file = ctx.actions.declare_file(ctx.label.name + ".compile.json")
-    ctx.actions.write(spec_file, json.encode(spec))
+    ctx.actions.write(spec_file, json.encode(spec), mnemonic = "ElixirSpec")
 
     args = ctx.actions.args()
     args.add_all(beam_base_args(tc))
@@ -155,6 +155,14 @@ def _beam_app_impl(ctx):
         ([ctx.file.mix_exs] if ctx.file.mix_exs else [])
     )
 
+    # No resource_set: Bazel's default (1 CPU, 250 MB) fits. Measured over
+    # 255 compiles in CI (2 schedulers each), CPU time / wall time was 0.91
+    # overall and at most 0.94 for any app over 30 s. Ash's 678 files took
+    # 113 s on one core's worth, held back by compile-time dependencies
+    # between modules. Asking for more CPUs would only cut how many compiles
+    # run at once. Peak memory had a median of 77-313 MB by app size and a
+    # maximum of 526 MB, and idna's 9 files peaked at 461 MB, so file count
+    # can't predict it either.
     ctx.actions.run(
         executable = tc.erl,
         arguments = [args],
@@ -189,8 +197,42 @@ def _beam_app_impl(ctx):
             source_attributes = ["srcs", "erlang_srcs"],
             dependency_attributes = ["deps", "build_deps"],
             extensions = ["ex", "erl"],
+            baseline_coverage_files = _baseline_coverage(ctx, tc, lib_dir, env),
         ),
     ]
+
+def _baseline_coverage(ctx, tc, lib_dir, env):
+    """Every line this app's modules could run, at 0 calls, as LCOV.
+
+    Bazel merges it into the combined coverage report, so an app no test
+    touches shows at 0% rather than being left out. Without it Bazel lists
+    the sources with no lines at all. Built only under `bazel coverage`, for
+    apps --instrumentation_filter selects.
+    """
+    if not (ctx.configuration.coverage_enabled and ctx.coverage_instrumented()):
+        return None
+    out = ctx.actions.declare_file(ctx.label.name + ".baseline_lcov.dat")
+    spec = ctx.actions.declare_file(ctx.label.name + ".baseline.json")
+    ctx.actions.write(spec, mnemonic = "ElixirSpec", content = json.encode({
+        "ebin": lib_dir.path + "/ebin",
+        "sources": [f.path for f in ctx.files.srcs + ctx.files.erlang_srcs],
+        "mix_exs": ctx.file.mix_exs.path if ctx.file.mix_exs else None,
+        "mix_env": env,
+        "out": out.path,
+    }))
+    args = ctx.actions.args()
+    args.add_all(beam_base_args(tc))
+    args.add_all(["-s", "elixir", "start_cli", "-extra", tc.driver_run.path, "baseline", spec.path])
+    ctx.actions.run(
+        executable = tc.erl,
+        arguments = [args],
+        inputs = depset([lib_dir, spec] + ([ctx.file.mix_exs] if ctx.file.mix_exs else []), transitive = [beam_inputs(tc)]),
+        outputs = [out],
+        env = tc.env,
+        mnemonic = "ElixirBaselineCoverage",
+        progress_message = "Listing the coverable lines of %{label}",
+    )
+    return [out]
 
 _COMMON_ATTRS = {
     "app_name": attr.string(doc = "OTP application name (defaults to the target name)."),

@@ -91,7 +91,7 @@ def _elixir_release_impl(ctx):
         "target_otp_root": target_otp.root,
     }
     spec_file = ctx.actions.declare_file(ctx.label.name + ".release.json")
-    ctx.actions.write(spec_file, json.encode(spec))
+    ctx.actions.write(spec_file, json.encode(spec), mnemonic = "ElixirSpec")
 
     args = ctx.actions.args()
     args.add_all(beam_base_args(tc))
@@ -114,7 +114,7 @@ def _elixir_release_impl(ctx):
     )
 
     launcher = ctx.actions.declare_file(ctx.label.name + ".run.sh")
-    ctx.actions.write(launcher, """#!/usr/bin/env bash
+    ctx.actions.write(launcher, mnemonic = "ElixirLauncher", content = """#!/usr/bin/env bash
 # `bazel run` entry point: the release's own bin/{name}.
 set -euo pipefail
 exec "${{RUNFILES_DIR:-$0.runfiles}}/_main/{root}/bin/{name}" "$@"

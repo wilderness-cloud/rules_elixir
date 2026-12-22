@@ -18,7 +18,14 @@ defmodule RulesElixir.Coverage do
   Source paths come from each module's debug info — execroot-relative after
   RulesElixir.Reproducible, i.e. exactly the manifest's paths and what LCOV's
   `SF:` lines need for genhtml or a coverage service to find the files.
+
+  `baseline/1` is the same with nothing run: every line an app's modules
+  could execute, at 0 calls. Bazel merges each instrumented app's baseline
+  into the combined report, so an app no test touches shows at 0% instead of
+  being missing. The lines are cover's own, so they match the tests' report.
   """
+
+  import RulesElixir.Driver
 
   def start([]), do: nil
 
@@ -26,21 +33,8 @@ defmodule RulesElixir.Coverage do
     with "1" <- System.get_env("COVERAGE"),
          manifest when is_binary(manifest) <- System.get_env("COVERAGE_MANIFEST"),
          dir when is_binary(dir) <- System.get_env("COVERAGE_DIR") do
-      instrumented = manifest |> File.read!() |> String.split("\n", trim: true) |> MapSet.new()
-      by_basename = Enum.group_by(instrumented, &Path.basename/1)
-      ignore = ignore_modules()
-      {:ok, _} = start_cover()
-
-      modules =
-        for ebin <- ebins,
-            beam <- Path.wildcard(Path.join(to_string(ebin), "*.beam")),
-            {module, recorded} = module_source(beam),
-            source = resolve(recorded, instrumented, by_basename),
-            source != nil,
-            not ignored?(module, ignore),
-            compiled?(beam, module),
-            do: {module, source}
-
+      instrumented = manifest |> File.read!() |> String.split("\n", trim: true)
+      modules = instrument(ebins, instrumented)
       IO.puts(:stderr, "rules_elixir: coverage: #{length(modules)} module(s) cover-compiled")
       %{dir: dir, modules: modules}
     else
@@ -51,6 +45,40 @@ defmodule RulesElixir.Coverage do
   def export(nil), do: :ok
 
   def export(%{dir: dir, modules: modules}) do
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "elixir_coverage.dat"), lcov(modules))
+    :ok
+  end
+
+  @doc "Writes the baseline LCOV of one app (an action; see the moduledoc)."
+  def baseline(spec) do
+    start_mix(spec["mix_env"], rooted(spec["mix_exs"]), nil)
+    modules = instrument([rooted(spec["ebin"])], spec["sources"])
+    File.write!(rooted(spec["out"]), lcov(modules))
+    :ok
+  end
+
+  # Cover-compiles the modules in `ebins` whose source is one of `sources`,
+  # less mix.exs's ignore_modules. Returns [{module, source}].
+  defp instrument(ebins, sources) do
+    instrumented = MapSet.new(sources)
+    by_basename = Enum.group_by(sources, &Path.basename/1)
+    ignore = ignore_modules()
+    {:ok, _} = start_cover()
+
+    for ebin <- ebins,
+        beam <- Path.wildcard(Path.join(to_string(ebin), "*.beam")),
+        {module, recorded} = module_source(beam),
+        source = resolve(recorded, instrumented, by_basename),
+        source != nil,
+        not ignored?(module, ignore),
+        compiled?(beam, module),
+        do: {module, source}
+  end
+
+  # Per-line call counts from :cover, grouped by source file (nested modules
+  # share one), as LCOV.
+  defp lcov(modules) do
     by_source =
       Enum.reduce(modules, %{}, fn {module, source}, acc ->
         {:ok, lines} = :cover.analyse(module, :calls, :line)
@@ -64,20 +92,15 @@ defmodule RulesElixir.Coverage do
         end)
       end)
 
-    lcov =
-      for {source, lines} <- Enum.sort(by_source) do
-        hit = Enum.count(lines, fn {_line, calls} -> calls > 0 end)
+    for {source, lines} <- Enum.sort(by_source) do
+      hit = Enum.count(lines, fn {_line, calls} -> calls > 0 end)
 
-        [
-          "SF:#{source}\n",
-          for({line, calls} <- Enum.sort(lines), do: "DA:#{line},#{calls}\n"),
-          "LF:#{map_size(lines)}\nLH:#{hit}\nend_of_record\n"
-        ]
-      end
-
-    File.mkdir_p!(dir)
-    File.write!(Path.join(dir, "elixir_coverage.dat"), lcov)
-    :ok
+      [
+        "SF:#{source}\n",
+        for({line, calls} <- Enum.sort(lines), do: "DA:#{line},#{calls}\n"),
+        "LF:#{map_size(lines)}\nLH:#{hit}\nend_of_record\n"
+      ]
+    end
   end
 
   # :cover may already be running if a test helper started it.

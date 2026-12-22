@@ -74,13 +74,13 @@ def _elixir_impl(mctx):
             if toolchain == None:
                 toolchain = tc
     if toolchain == None:
-        fail("rules_elixir: declare elixir.toolchain(...) in the root module")
+        fail("rules_elixir: declare elixir.toolchain(...) in the root module", stack_trace = False)
 
     otp_repos = {}
     erl_labels = {}
     for plat, sha in toolchain.otp_sha256.items():
         if plat not in PLATFORMS:
-            fail("rules_elixir: unknown platform {} (known: {})".format(plat, PLATFORMS.keys()))
+            fail("rules_elixir: unknown platform {} (known: {})".format(plat, PLATFORMS.keys()), stack_trace = False)
         name = _otp_repo(toolchain.otp_version, plat)
         p = PLATFORMS[plat]
         otp_archive(
@@ -152,7 +152,7 @@ def _elixir_impl(mctx):
                     )
                 if e.kind == "hex":
                     if e.repo != "hexpm":
-                        fail("rules_elixir: {} comes from Hex repo {}, only hexpm is supported".format(app, e.repo))
+                        fail("rules_elixir: {} comes from Hex repo {}, only hexpm is supported".format(app, e.repo), stack_trace = False)
                     hex_package(
                         package = e.package,
                         version = e.version,

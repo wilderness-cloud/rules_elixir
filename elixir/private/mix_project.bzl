@@ -34,14 +34,14 @@ def path_dep_package(package, path):
         The package name, without the leading `//`.
     """
     if path.startswith("/"):
-        fail("rules_elixir: path dependency {} must be relative to mix.exs".format(repr(path)))
+        fail("rules_elixir: path dependency {} must be relative to mix.exs".format(repr(path)), stack_trace = False)
     parts = package.split("/") if package else []
     for segment in path.split("/"):
         if segment in ["", "."]:
             continue
         if segment == "..":
             if not parts:
-                fail("rules_elixir: path dependency {} leaves the repository (from //{})".format(repr(path), package))
+                fail("rules_elixir: path dependency {} leaves the repository (from //{})".format(repr(path), package), stack_trace = False)
             parts.pop()
         else:
             parts.append(segment)
@@ -54,7 +54,7 @@ def _label(dep, mix_exs, locked):
         package = path_dep_package(mix_exs.package, dep["path"])
         return "@@{}//{}:{}".format(mix_exs.repo_name, package, dep["name"])  # buildifier: disable=canonical-repository
     if dep["name"] not in locked:
-        fail("rules_elixir: {} declares {}, which its mix.lock doesn't have; run `mix deps.get`".format(mix_exs, dep["name"]))
+        fail("rules_elixir: {} declares {}, which its mix.lock doesn't have; run `mix deps.get`".format(mix_exs, dep["name"]), stack_trace = False)
     return "//:" + dep["name"]
 
 def render_mix_bzl(mix_exs, envs, locked):
