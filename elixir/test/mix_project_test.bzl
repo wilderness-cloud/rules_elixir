@@ -110,7 +110,7 @@ def _render_deps_hub_test(ctx):
 
     # //:<pkg>: the root's hub's package, else the first hub that has it.
     root = files["BUILD.bazel"]
-    asserts.true(env, '"@rules_elixir//elixir/settings:hub": "shop_deps"' in root, root)
+    asserts.true(env, '"{}": "shop_deps"'.format(Label("//elixir/settings:hub")) in root, root)
     pubsub = _alias(root, "phoenix_pubsub")
     asserts.true(env, '":hub_chat_deps": "@chat_deps//:phoenix_pubsub"' in pubsub, pubsub)
     asserts.true(env, '"//conditions:default": "@bus_deps//:phoenix_pubsub"' in pubsub, pubsub)

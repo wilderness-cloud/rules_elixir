@@ -14,7 +14,7 @@ _PLATFORMS = [
 alias(
     name = "postgres",
     actual = select({
-        "@rules_elixir//elixir/platforms:" + p: "@postgres_{}//:bin/postgres".format(p)
+        "@wilderness_rules_elixir//elixir/platforms:" + p: "@postgres_{}//:bin/postgres".format(p)
         for p in _PLATFORMS
     }),
 )
@@ -22,7 +22,7 @@ alias(
 alias(
     name = "install",
     actual = select({
-        "@rules_elixir//elixir/platforms:" + p: "@postgres_{}//:install".format(p)
+        "@wilderness_rules_elixir//elixir/platforms:" + p: "@postgres_{}//:install".format(p)
         for p in _PLATFORMS
     }),
 )

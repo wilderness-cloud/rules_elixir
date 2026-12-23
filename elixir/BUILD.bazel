@@ -20,9 +20,9 @@ toolchain_type(
 toolchain_type(
     name = "runtime_toolchain_type",
     no_match_error = "rules_elixir has no OTP for the target platform (--platforms). It has " +
-                     "one for linux_amd64, linux_arm64, macos_amd64 and macos_arm64 (see " +
-                     "@rules_elixir//elixir/platforms) when elixir.toolchain(otp_sha256 = {...}) " +
-                     "has a checksum for it.",
+                     "one for linux_amd64, linux_arm64, macos_amd64 and macos_arm64 (see the " +
+                     "elixir/platforms package of wilderness_rules_elixir) when " +
+                     "elixir.toolchain(otp_sha256 = {...}) has a checksum for it.",
 )
 
 exports_files(glob(["*.bzl"]))

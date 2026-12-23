@@ -6,8 +6,8 @@
 #   bazel build //:release     MIX_ENV=prod mix assets.deploy && mix release
 #   bazel run //:iex           iex -S mix
 
-load("@rules_elixir//phoenix:defs.bzl", "phoenix_assets", "phoenix_digest")
 load("@shop_deps//:mix.bzl", "mix_project")
+load("@wilderness_rules_elixir//phoenix:defs.bzl", "phoenix_assets", "phoenix_digest")
 
 exports_files(["mix.lock"])
 
@@ -30,7 +30,7 @@ mix_project(
     },
     # `mix precommit` compiles with --warnings-as-errors in MIX_ENV=test.
     warnings_as_errors = select({
-        "@rules_elixir//elixir/settings:test": True,
+        "@wilderness_rules_elixir//elixir/settings:test": True,
         "//conditions:default": False,
     }),
 )

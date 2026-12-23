@@ -2,9 +2,9 @@
 built, tested and released by Bazel. Nothing in the generated project was
 changed; BUILD.bazel, this file and multitool.lock.json were added."""
 
-bazel_dep(name = "rules_elixir", version = "0.0.0")
+bazel_dep(name = "wilderness_rules_elixir")
 local_path_override(
-    module_name = "rules_elixir",
+    module_name = "wilderness_rules_elixir",
     path = "../..",
 )
 
@@ -35,7 +35,7 @@ multitool = use_extension("@rules_multitool//multitool:extension.bzl", "multitoo
 multitool.hub(lockfile = "//:multitool.lock.json")
 use_repo(multitool, "multitool")
 
-elixir = use_extension("@rules_elixir//elixir:extensions.bzl", "elixir")
+elixir = use_extension("@wilderness_rules_elixir//elixir:extensions.bzl", "elixir")
 elixir.toolchain(
     elixir_sha256 = "6f8aa7149d1ff24d048c5bcfc8c4e37e463faef7e8ae8f5ea105c95f7d4f3c9a",
     elixir_version = "1.20.1",

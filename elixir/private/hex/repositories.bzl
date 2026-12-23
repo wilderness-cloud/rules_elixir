@@ -251,7 +251,7 @@ def _select(by_platform):
 
     # No default: another platform's NIF would build, then fail to load.
     return "select({}, no_match_error = {})".format(
-        repr({"@rules_elixir//elixir/platforms:" + p: v for p, v in sorted(by_platform.items())}),
+        repr({str(Label("//elixir/platforms:" + p)): v for p, v in sorted(by_platform.items())}),
         repr("rules_elixir: the target platform is none of those in elixir.toolchain(otp_sha256 = ...): " + ", ".join(sorted(by_platform))),
     )
 
@@ -329,7 +329,7 @@ alias(
             for plat in rctx.attr.erl.values()
         }))]
     lines = header + [
-        'load("@rules_elixir//elixir:defs.bzl", "{}")'.format(rule),
+        'load({}, "{}")'.format(repr(str(Label("//elixir:defs.bzl"))), rule),
     ] + ([native.load_stmt] if native.load_stmt else []) + [
         "",
         "{}(".format(rule),

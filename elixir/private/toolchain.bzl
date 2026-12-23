@@ -11,8 +11,10 @@ No wrapper shells, no `bin/elixir` (whose `readlink -f` would escape the
 sandbox), no ~/.erlang (`no_dot_erlang` boot), no host PATH lookups.
 """
 
-BEAM_TOOLCHAIN_TYPE = "@rules_elixir//elixir:toolchain_type"
-RUNTIME_TOOLCHAIN_TYPE = "@rules_elixir//elixir:runtime_toolchain_type"
+# Labels, not strings: they name this module whatever a user's MODULE.bazel
+# calls it (bazel_dep's repo_name).
+BEAM_TOOLCHAIN_TYPE = Label("//elixir:toolchain_type")
+RUNTIME_TOOLCHAIN_TYPE = Label("//elixir:runtime_toolchain_type")
 
 def _beam_runtime_impl(ctx):
     erl = ctx.file.erl
@@ -161,7 +163,7 @@ app's configuration shares this one compile rather than each repeating it.""",
     attrs = _ERLANG_ATTRS | {
         "driver_srcs": attr.label(
             allow_files = [".ex"],
-            default = "@rules_elixir//elixir/private/driver:srcs",
+            default = Label("//elixir/private/driver:srcs"),
         ),
     },
 )
@@ -206,7 +208,7 @@ beam_toolchain = rule(
         ),
         "driver_run": attr.label(
             allow_single_file = True,
-            default = "@rules_elixir//elixir/private/driver:run.exs",
+            default = Label("//elixir/private/driver:run.exs"),
         ),
     },
 )

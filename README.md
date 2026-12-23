@@ -293,7 +293,7 @@ What the rules rely on, by release:
 | 9.2 | External repos are no longer refetched under the hermetic Linux sandbox. Changing an environment variable no longer reloads them. A Hex hub is one repo per package. |
 | 9.3 | `REPO.bazel`'s `ignore_directories()` ignores plain names like `_build`. Before 9.3, only patterns starting with a wildcard worked. |
 | 9.3 | `Label.repo_root`, which the rules use. `Label.workspace_root` is deprecated and headed behind a flag. |
-| 9.3 | Test targets build for a platform no executor matches. `bazel build --platforms=@rules_elixir//elixir/platforms:linux_arm64_platform //...` cross-builds tests too. They run only where the platform matches. |
+| 9.3 | Test targets build for a platform no executor matches. `bazel build --platforms=@wilderness_rules_elixir//elixir/platforms:linux_arm64_platform //...` cross-builds tests too. They run only where the platform matches. |
 | 9.3.2 | An occasional hang while fetching external repos is fixed. Hex hubs, with one repo per package, make that hang more likely, so prefer 9.3.2 or later. |
 
 ## Examples and end-to-end apps
@@ -301,11 +301,12 @@ What the rules rely on, by release:
 [`examples/`](examples) is one workspace with a package per feature: a
 plain app with doctests, an Erlang app with leex/yecc, Hex deps with a
 format and lock check, config per Mix env and `config/runtime.exs`, a
-release, and path deps.
+release, and path deps. It names the module with `repo_name = "rules_elixir"`,
+so its labels read `@rules_elixir//`.
 
 [`e2e/`](e2e) holds whole projects, each its own workspace, as a user's
-repository would be. The generated code in each is left as its generator
-wrote it.
+repository would be, under the module's own name. The generated code in each
+is left as its generator wrote it.
 
 | Workspace | What it proves |
 |---|---|
@@ -320,7 +321,7 @@ wrote it.
 | `elixir.toolchain` | Prebuilt OTP (builds.hex.pm on Linux, erlef/otp_builds on macOS 15+) and precompiled Elixir, pinned and relocatable. Registers two toolchain types: `toolchain_type` (compiles, resolved against the exec platform) and `runtime_toolchain_type` (the OTP a release ships, resolved against the target, so arm64 releases build on amd64) |
 | `elixir.lock` | A `mix.lock` → `@<name>` hub of Hex/git package repos, BUILD files generated from each package's mix.exs/rebar.config |
 | `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_project()`, the project's config, app, test, format, format_fix, lock, iex and (on request) release targets from mix.exs and .formatter.exs, each with `hub = "<name>"`; and `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, for hand-written targets. Hex deps are `@elixir_deps//<name>:<pkg>`: the root's lock's package, this lock's when the root sets no `hub` |
-| `elixir.override` | Per-package: `native` (`"precompiled"`, `"source"` or `"skip"`), `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps` |
+| `elixir.override` | Per-package: `native` (`"precompiled"`, `"source"` or `"skip"`), `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps`. A `build_file` loads from `@wilderness_rules_elixir//`, even with `repo_name = "rules_elixir"`: it's evaluated in the package's repository, not yours |
 | `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs`. `config` and `hub` apply when it is the root (built on its own); under another root, that root's do. `dep_env` compiles it as Mix compiles a dependency: `Mix.env()` is `:prod` (or the dep's `env:`) under the project's config. Generated Hex and git packages set it; a path dep's BUILD file can |
 | `elixir_config` | `config/*.exs` as compile-time config |
 | `elixir_test` | ExUnit as a Bazel test (JUnit XML, sharding, `--test_filter`, services, Ecto setup, `env` with `$(rootpath)` as absolute paths); `bazel coverage` writes LCOV (cover-compiled from debug info, `test_coverage[:ignore_modules]` honoured) |
@@ -331,7 +332,7 @@ wrote it.
 | `elixir_iex` | `bazel run` → `iex -S mix` on the Bazel-built closure |
 | `test_service` | A process started per test (free or fixed ports, readiness, exported env) |
 | `elixir_release` | `mix release`'s output, assembled with Mix.Release's public functions |
-| `@rules_elixir//phoenix:defs.bzl` | `phoenix_assets` (esbuild/tailwind), `phoenix_digest` (phx.digest) |
+| `@wilderness_rules_elixir//phoenix:defs.bzl` | `phoenix_assets` (esbuild/tailwind), `phoenix_digest` (phx.digest) |
 | `@elixir_deps//:<pkg>` | Lock-agnostic alias for hand-written shared libraries: the root's `hub`'s package, or the first lock (by name) that has it when the root sets none. `@elixir_deps//<hub>:<pkg>`, which `mix.bzl` uses, falls back to `<hub>`'s own |
 | `//elixir/settings:{env,config,hub}` | Mix env, compile-time config, active lock: set by the root's transition, kept by everything under it |
 

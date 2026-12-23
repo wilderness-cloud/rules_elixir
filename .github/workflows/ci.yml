@@ -1,4 +1,5 @@
-# lint     buildifier over every Starlark file
+# lint     buildifier over every Starlark file, and no hard-coded label of
+#          this module in its own Starlark (Label("//…") instead)
 # driver   the driver behind every action and test, exercised without Bazel
 # test     `bazel test //...` in every workspace, then its test.sh if it has one:
 #            .            the rules, with Starlark unit tests (elixir/test)
@@ -40,6 +41,19 @@ jobs:
         with:
           install_args: buildifier
       - run: git ls-files -z '*.bzl' '*.bazel' | xargs -0 buildifier -mode=check
+      # The rules name their own targets with Label("//…"), and with
+      # str(Label(…)) in what they generate. A quoted "@…//" naming this module
+      # breaks for users who call it the other way: wilderness_rules_elixir,
+      # or rules_elixir through bazel_dep's repo_name. (A use_extension line
+      # is a usage example in a docstring.)
+      - name: no hard-coded label of this module in its own Starlark
+        run: |
+          hits="$(git grep -nE '"@(wilderness_)?rules_elixir//' -- '*.bzl' '*.bazel' ':(exclude)examples' ':(exclude)e2e' | grep -v 'use_extension(' || true)"
+          if [[ -n "$hits" ]]; then
+            echo "$hits"
+            echo 'Use Label("//…") here, or str(Label("//…")) in generated text.' >&2
+            exit 1
+          fi
 
   driver:
     name: driver
