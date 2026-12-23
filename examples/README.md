@@ -17,7 +17,7 @@ bazel test //...
 | [`env`](env/BUILD.bazel) | A test's `env` naming files by label: `$(rootpath)` and `$(rlocationpath)` of a file here and of a binary in another repository, as absolute paths that hold after the test changes into the project directory; `${TEST_TMPDIR}` still expands |
 | [`release`](release/BUILD.bazel) | `elixir_release` with `rel/` templates, booted by a shell test through `bin/clock` |
 | [`path_deps`](path_deps/storefront/BUILD.bazel) | a library used as a path dependency and also tested on its own, both through `mix_project()`: inside the app, the app's config and lock apply; on its own, its own |
-| [`nifs`](nifs/BUILD.bazel) | NIF packages in each shape: precompiled (cc_precompiler, rustler_precompiled) and built from source with their own Makefile and the zig C toolchain (`elixir.override(native = "source")`) |
+| [`nifs`](nifs/BUILD.bazel) | NIF packages in each shape: precompiled (cc_precompiler, rustler_precompiled) and built from source with their own Makefile (`elixir.override(native = "source")`), under the zig C toolchain for Linux and Xcode's clang (apple_support) on a Mac |
 
 Whole applications (a stock Phoenix app, an Ash app on Postgres) are in
 [`../e2e`](../e2e).

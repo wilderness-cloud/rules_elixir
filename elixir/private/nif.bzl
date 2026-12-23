@@ -17,10 +17,13 @@ the same in one action, with three differences that keep it hermetic:
 What lands in priv/ is the rule's output, a directory the app's extra_priv
 merges into its own priv/.
 
-The action's environment is the C toolchain's (cc_common's, for a C compile)
-plus the default shell environment. That covers zig (hermetic_cc_toolchain)
-and Unix toolchains; apple_support's wrapped clang also wants Xcode's
-DEVELOPER_DIR and SDKROOT, which this doesn't pass yet.
+The action takes the C toolchain's environment and execution requirements for
+a C compile, as rules_cc's own actions do, plus the default shell environment.
+apple_support's toolchain names there the Xcode and SDK its wrapped clang runs
+with (XCODE_VERSION_OVERRIDE, APPLE_SDK_PLATFORM). Bazel turns those into
+DEVELOPER_DIR and SDKROOT when it starts the action, as it does for a
+cc_library's compiles, and the requirements keep the action on a Mac. zig
+(hermetic_cc_toolchain) and Unix toolchains need neither.
 """
 
 load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
@@ -255,6 +258,10 @@ fi
         action_name = ACTION_NAMES.c_compile,
         variables = c_vars,
     )
+    requirements = cc_common.get_execution_requirements(
+        feature_configuration = features,
+        action_name = ACTION_NAMES.c_compile,
+    )
     ctx.actions.run(
         executable = script,
         arguments = [out.path, package_dir, ctx.file.make.path] + ctx.attr.targets,
@@ -268,6 +275,7 @@ fi
         ),
         outputs = [out],
         env = env,
+        execution_requirements = {r: "" for r in requirements},
         use_default_shell_env = True,
         mnemonic = "ElixirNifMake",
         progress_message = "Running the Makefile of %{label}",

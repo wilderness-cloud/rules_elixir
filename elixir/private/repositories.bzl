@@ -61,8 +61,9 @@ def _vendor_deb(rctx, name, urls, sha256, libs):
         rctx.symlink(libdir.get_child(lib), "rules_elixir/lib/" + lib)
 
 def _vendor_system_libs(rctx):
+    """Vendors the Linux build's system libraries; returns whether it did."""
     if not rctx.attr.libssl_urls:
-        return
+        return False
     _vendor_deb(rctx, "libssl", rctx.attr.libssl_urls, rctx.attr.libssl_sha256, ["libcrypto.so.3", "libssl.so.3"])
     if rctx.attr.libtinfo_urls:
         _vendor_deb(rctx, "libtinfo", rctx.attr.libtinfo_urls, rctx.attr.libtinfo_sha256, ["libtinfo.so.6"])
@@ -73,6 +74,7 @@ def _vendor_system_libs(rctx):
     if marker not in content:
         fail("unexpected layout of bin/erl")
     rctx.file("bin/erl", content.replace(marker, _LD_PATH_SNIPPET + marker, 1), executable = True)
+    return True
 
 def _otp_archive_impl(rctx):
     version = rctx.attr.version
@@ -94,9 +96,11 @@ def _otp_archive_impl(rctx):
         if res.return_code != 0:
             fail("OTP {} Install failed:\n{}\n{}".format(version, res.stdout, res.stderr))
 
-    _vendor_system_libs(rctx)
+    # rules_elixir/ exists only where libraries were vendored (Linux). An
+    # empty glob pattern is an error, so it's in the otp filegroup only then.
+    otp_srcs = _OTP_SRCS + (["rules_elixir/**"] if _vendor_system_libs(rctx) else [])
 
-    rctx.file("BUILD.bazel", _OTP_BUILD.format(erts = erts_version))
+    rctx.file("BUILD.bazel", _OTP_BUILD.format(erts = erts_version, otp_srcs = repr(otp_srcs)))
 
     rctx.file("otp_info.bzl", "OTP_VERSION = {}\nERTS_VERSION = {}\nOTP_RELEASE = {}\n".format(
         repr(version),
@@ -109,6 +113,15 @@ def _otp_archive_impl(rctx):
     # vendored libraries are absolute symlinks into it. Shared through the
     # repo contents cache, they would point into whichever output base
     # fetched it first.
+
+# The otp filegroup's glob, before the vendored libraries (rules_elixir/**).
+_OTP_SRCS = [
+    "bin/**",
+    "erts-*/bin/**",
+    "erts-*/lib/**",
+    "lib/**",
+    "releases/**",
+]
 
 _OTP_BUILD = """\
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
@@ -127,14 +140,7 @@ exports_files([
 filegroup(
     name = "otp",
     srcs = glob(
-        [
-            "bin/**",
-            "erts-*/bin/**",
-            "erts-*/lib/**",
-            "lib/**",
-            "releases/**",
-            "rules_elixir/**",
-        ],
+        {otp_srcs},
         exclude = [
             "lib/*/src/**/*.erl",
             "lib/*/doc/**",
