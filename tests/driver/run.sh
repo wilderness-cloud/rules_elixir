@@ -16,12 +16,15 @@
 #               (cc_precompiler, rustler_precompiled) or how it builds
 #               (elixir_make, cargo) — the package repos' script
 #   test        ExUnit passes and fails as it should; tag filters; a broken
-#               test file fails; LCOV coverage with ignore_modules honoured
-#   run         elixir_run_test passes, and fails on Mix.raise
+#               test file fails; LCOV coverage with ignore_modules honoured;
+#               config :logger applies once the app starts (not under no_start)
+#   run         elixir_run_test passes, and fails on Mix.raise; config :logger
+#               applies when it starts the app
 #   format      elixir_format_test passes, catches an unformatted file, and
 #               loads the project's config first
 #   lock        mix_lock_test passes, and catches an orphaned lock entry
-#   iex         elixir_iex opens a shell on the built app
+#   iex         elixir_iex opens a shell on the built app, config :logger
+#               applied
 #
 # It takes seconds and needs the Elixir and OTP in mise.toml on PATH:
 #
@@ -126,6 +129,24 @@ sandbox() {
   printf '{%s, %s, "start": false, "expr": "e = Application.fetch_env!(:demo, Demo.Endpoint); :kept = e[:render_errors]; :loopback = e[:http][:ip]; 4000 = e[:http][:port]"}' \
     "$common" "$beam" >"$root/run_merge.json"
   printf '{%s, %s, "start": false}' "$common" "$beam" >"$root/iex.json"
+
+  # An app needing nothing but :logger, as elixir_app writes one with
+  # extra_applications: [:logger], so it can start. Its config sets Logger's
+  # level, default handler and formatter (config/logger.exs).
+  mkdir -p "$root/logged/ebin"
+  printf '{application,logged,[{description,"logged"},{vsn,"0.1.0"},{modules,[]},{registered,[]},{applications,[kernel,stdlib,elixir,logger]}]}.\n' \
+    >"$root/logged/ebin/logged.app"
+  local logged='"app": "logged", "project_dir": "apps/demo", "mix_exs": null, "mix_env": "test",
+    "consolidated": null, "code_paths": ["logged/ebin"], "runtime_config": null,
+    "config": {"entry": "apps/demo/config/logger.exs", "env": "test"}'
+  local logger_test='"test_files": ["apps/demo/test/logger_test.exs"], "test_helper": "apps/demo/test/test_helper.exs",
+    "ecto_repos": [], "allow_empty": false, "coverage_ebins": []'
+  printf '{%s, %s, "no_start": false, "env_vars": {"APP_STARTED": "true"}}' "$logged" "$logger_test" >"$root/test_logger.json"
+  printf '{%s, %s, "no_start": true, "env_vars": {"APP_STARTED": "false"}}' "$logged" "$logger_test" >"$root/test_logger_no_start.json"
+  printf '{%s, "env_vars": {}, "start": true, "expr": "%s"}' "$logged" \
+    ':warning = Logger.level(); {:ok, %{level: :error}} = :logger.get_handler_config(:default)' >"$root/run_logger.json"
+  printf '{%s, "env_vars": {}, "start": false, "expr": "%s"}' "$logged" ':debug = Logger.level()' >"$root/run_logger_no_start.json"
+  printf '{%s, "env_vars": {}, "start": true}' "$logged" >"$root/iex_logger.json"
 
   printf '{"ebin": "%s/ebin", "sources": ["apps/demo/lib/demo.ex", "apps/demo/src/demo_erl.erl"],
     "mix_exs": "apps/demo/mix.exs", "mix_env": "test", "out": "baseline.dat"}' "$out" >"$root/baseline.json"
@@ -415,6 +436,12 @@ check "suite passes with a tag excluded (--exclude slow)" drive "$s1" test test.
 check "a failing test fails the suite" fails drive "$s1" test test.json
 check "a test file that doesn't compile fails the suite" \
   fails drive "$s1" test test_broken.json --exclude slow
+# Logger runs from boot, so config :logger applies only if it starts again:
+# mix app.start stops it before starting the app, unless --no-start.
+check "starting the app applies config :logger (level, default handler, formatter)" \
+  drive "$s1" test test_logger.json
+check "no_start leaves Logger as the VM booted it, as mix test --no-start does" \
+  drive "$s1" test test_logger_no_start.json
 # What `bazel coverage` sets for the test.
 with_coverage() { (export COVERAGE=1 COVERAGE_DIR="$cov" COVERAGE_MANIFEST="$cov/manifest" && "$@"); }
 lcov="$cov/elixir_coverage.dat"
@@ -437,6 +464,9 @@ echo "run"
 check "expression passes with the app loaded" drive "$s1" run run_ok.json
 check "Mix.raise fails it" fails drive "$s1" run run_bad.json
 check "runtime.exs deep-merges into config, as Mix does" drive "$s1" run run_merge.json
+check "start = True applies config :logger, as mix run does" drive "$s1" run run_logger.json
+check "start = False leaves Logger as booted, as mix run --no-start does" \
+  drive "$s1" run run_logger_no_start.json
 
 # ── format ──────────────────────────────────────────────────────────────────
 echo "format"
@@ -481,13 +511,16 @@ check "an orphaned entry fails, naming it" fails_saying "telemetry" drive "$s2" 
 echo "iex"
 ex_lib="$(elixir -e 'IO.write(Path.dirname(to_string(:code.lib_dir(:elixir))))')"
 limit() { if command -v timeout >/dev/null; then timeout 60 "$@"; else "$@"; fi; } # macOS has no timeout
-iex_shell() {
-  printf '{:shell_sees, Demo.flag()}\n' | (cd "$s1" && limit erl -noshell \
+iex_shell() { # iex_shell <spec> <expression typed at the prompt>
+  printf '%s\n' "$2" | (cd "$s1" && limit erl -noshell \
     -elixir_root "$ex_lib" -pa "$ex_lib/elixir/ebin" -pa "$ex_lib/iex/ebin" \
     -pa "$ex_lib/mix/ebin" -pa "$ex_lib/logger/ebin" -pa "$work/driver_ebin" \
-    -user elixir -extra --no-halt +iex -e 'RulesElixir.Shell.setup("iex.json")')
+    -user elixir -extra --no-halt +iex -e "RulesElixir.Shell.setup(\"$1\")")
 }
-check "shell opens on the built app, compile_env applied" says "{:shell_sees, :on}" iex_shell
+check "shell opens on the built app, compile_env applied" \
+  says "{:shell_sees, :on}" iex_shell iex.json '{:shell_sees, Demo.flag()}'
+check "a shell that starts the app has config :logger applied, as iex -S mix does" \
+  says "{:shell_level, :warning}" iex_shell iex_logger.json '{:shell_level, Logger.level()}'
 
 echo
 if [ "$failures" -eq 0 ]; then
