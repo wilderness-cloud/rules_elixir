@@ -14,8 +14,14 @@
 #             and opens a draft GitHub release with both. A draft, so that the
 #             publish job can still attach its attestations once releases are
 #             immutable.
-#   publish   publish.yaml: the registry entry, as a pull request from the fork
-#   finalize  publishes the draft, once the registry's pull request is open
+#   publish   publish.yaml: the registry entry, as a pull request from the fork.
+#             Only when the repository variable PUBLISH_TO_BCR is "true".
+#   finalize  publishes the draft, once the registry's pull request is open,
+#             or straight after `release` when publish is skipped
+#
+# Until PUBLISH_TO_BCR is "true", a release is GitHub-only: used with
+# archive_override (its notes show how), and never on the registry, since an
+# immutable release can't take the attestations publish would add later.
 #
 # A failed publish leaves the release a draft. Fix the cause, run publish.yaml
 # by hand with the tag and this run's ID (Actions > Publish to BCR > Run
@@ -76,6 +82,8 @@ jobs:
 
   publish:
     needs: release
+    # Set once .bcr/README.md's "Before the first release" is done.
+    if: vars.PUBLISH_TO_BCR == 'true'
     uses: ./.github/workflows/publish.yaml
     with:
       tag_name: ${{ github.ref_name }}
@@ -83,7 +91,12 @@ jobs:
       publish_token: ${{ secrets.BCR_PUBLISH_TOKEN }}
 
   finalize:
-    needs: publish
+    needs: [release, publish]
+    # After a publish that succeeded or was skipped. A failed publish leaves
+    # the draft, so that a retry can still attach the attestations.
+    if: >-
+      !cancelled() && needs.release.result == 'success' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write

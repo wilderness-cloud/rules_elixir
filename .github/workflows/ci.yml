@@ -230,6 +230,25 @@ jobs:
           mkdir -p "$RUNNER_TEMP/archive"
           tar -xzf "$archive" -C "$RUNNER_TEMP/archive"
           echo "SMOKE=$RUNNER_TEMP/archive/${prefix}e2e/smoke" >>"$GITHUB_ENV"
+      # A release that isn't on the registry is used through the notes'
+      # archive_override, so its url, strip_prefix and integrity must be this
+      # archive's. The integrity is worked out here a second way.
+      - name: the notes' archive_override
+        run: |
+          fail() { echo "$1" >&2; exit 1; }
+          version="${TAG#v}"
+          archive="rules_elixir-$TAG.tar.gz"
+          integrity="$(python3 -I -c 'import base64, hashlib, sys; print("sha256-" + base64.b64encode(hashlib.sha256(open(sys.argv[1], "rb").read()).digest()).decode())' "$archive")"
+          for want in \
+            "archive_override(" \
+            "module_name = \"wilderness_rules_elixir\"," \
+            "urls = [\"https://github.com/wilderness-cloud/rules_elixir/releases/download/$TAG/$archive\"]," \
+            "strip_prefix = \"rules_elixir-$version\"," \
+            "integrity = \"$integrity\","; do
+            grep -qF -- "$want" release_notes.md || fail "the notes' archive_override lacks: $want"
+          done
+          tar -tzf "$archive" | grep -qxF "rules_elixir-$version/MODULE.bazel" || fail "strip_prefix rules_elixir-$version isn't the archive's top directory"
+          echo "archive_override: $integrity"
       # The registry checks three attestations (.bcr/README.md, Attestations).
       # This step guards what makes them:
       #   - the release stays a draft until publish has added its attestations;
@@ -251,6 +270,10 @@ jobs:
           [[ "$n" == 1 ]] || fail "$release calls release_ruleset.yaml $n times, not once"
           draft="$(yq '.jobs[] | select((.uses // "") | test(strenv(RULESET))) | .with.draft' "$release")"
           [[ "$draft" == true ]] || fail "$release's release_ruleset call has draft: $draft. It must stay true: publish uploads attestations to the draft."
+
+          # finalize publishes the draft, so it must wait for publish: after a
+          # failed publish the draft is what a retry attaches attestations to.
+          yq -e '.jobs.finalize.needs | contains(["publish"])' "$release" >/dev/null || fail "$release's finalize doesn't wait for publish"
 
           n="$(yq '[.jobs[] | select((.uses // "") | test(strenv(PUBLISH)))] | length' "$publish")"
           [[ "$n" == 1 ]] || fail "$publish calls publish-to-bcr $n times, not once"

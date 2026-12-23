@@ -39,6 +39,10 @@ load("@deps//:mix.bzl", "mix_project")
 mix_project(release = True)
 ```
 
+A release that isn't on the registry yet, such as 0.1.0, comes straight from
+its GitHub release instead: its release notes give the `archive_override`,
+with the archive's URL, `strip_prefix` and integrity.
+
 `bazel test //...` runs ExUnit and checks the lock; `bazel run //:iex` opens
 `iex -S mix` on the Bazel-built app; `bazel run //:release -- start` runs the
 release, as `_build/prod/rel/hello/bin/hello start` would.

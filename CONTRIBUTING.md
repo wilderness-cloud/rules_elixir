@@ -90,7 +90,8 @@ or, without editing `MODULE.bazel`, pass
 
 ### Versions
 
-- The first release is 0.1.0.
+- The first release is 0.1.0, on GitHub only. The registry starts at the
+  release after it ([`.bcr/README.md`](.bcr/README.md), step 7).
 - Until 1.0.0, a minor release (0.2.0) may break things. Each breaking change
   is a commit marked `feat!:` or with a `BREAKING CHANGE:` footer, so the
   release notes show it. A patch release (0.1.1) never breaks anything.
@@ -126,7 +127,8 @@ The tag runs [`release.yaml`](.github/workflows/release.yaml):
 4. [`publish.yaml`](.github/workflows/publish.yaml) opens the Bazel Central
    Registry's pull request as a draft. A maintainer listed in
    [`.bcr/metadata.template.json`](.bcr/metadata.template.json) approves it by
-   marking it ready for review.
+   marking it ready for review. This step runs only once the repository
+   variable `PUBLISH_TO_BCR` is `true`; until then a release is GitHub-only.
 5. The GitHub release is published. A release candidate stays a
    pre-release, never "latest".
 
