@@ -69,6 +69,8 @@ jobs:
       release_files: rules_elixir-*.tar.gz
       bazel_test_command: bazel test --config=ci //...
       prerelease: ${{ contains(github.ref_name, '-rc.') }}
+      # Never false: publish adds attestations to the release, which an
+      # immutable release refuses once it's published. ci.yml checks this.
       draft: true
       tag_name: ${{ github.ref_name }}
 

@@ -10,6 +10,12 @@
 #
 # The pull request opens as a draft. Marking it ready for review is how a
 # maintainer listed in .bcr/metadata.template.json approves it.
+#
+# It also attests the entry's source.json and MODULE.bazel, and uploads those
+# attestations to the release, which must still be a draft. The registry
+# checks them (.bcr/README.md, Attestations). Dispatch a retry from main or
+# from the release's own tag: the registry rejects an attestation made on
+# another tag or by a pull_request event.
 name: Publish to BCR
 
 on:
@@ -53,6 +59,9 @@ jobs:
       # A personal token opens the pull request as its owner, who then marks
       # it ready for review. A machine user's token would set false.
       draft: true
+      # Never false. Once a version in the registry has an attestations.json,
+      # the registry fails any later version without one. ci.yml checks this.
+      attest: true
     permissions:
       attestations: write
       contents: write
