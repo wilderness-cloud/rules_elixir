@@ -71,7 +71,11 @@ def nif_repo_name(hub, app, plat):
     return "{}__{}__nif_{}".format(hub, app, plat)
 
 def nif_version(name):
-    """The (major, minor) of an artifact name's "nif-X.Y", or (0, 0).
+    """The (major, minor) of an artifact name's -nif-X.Y- segment, or (0, 0).
+
+    cc_precompiler names an artifact <filename>-nif-<X.Y>-<triple>-<version>.tar.gz,
+    and <filename> may hold "nif" itself (foo_nif-nif-2.17-...). So only a
+    whole "-"-separated "nif" counts, followed by a whole "<digits>.<digits>".
 
     Args:
         name: an artifact's file name, or "nif-" + a version.
@@ -79,13 +83,14 @@ def nif_version(name):
     Returns:
         (major, minor) as ints.
     """
-    i = name.find("nif-")
-    if i < 0:
-        return (0, 0)
-    parts = name[i + len("nif-"):].split("-")[0].split(".")
-    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
-        return (0, 0)
-    return (int(parts[0]), int(parts[1]))
+    segments = name.split("-")
+    for i in range(len(segments) - 1):
+        if segments[i] != "nif":
+            continue
+        parts = segments[i + 1].split(".")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            return (int(parts[0]), int(parts[1]))
+    return (0, 0)
 
 def _make_artifact(art, sums, plat, otp_nif):
     """cc_precompiler's artifact for `plat`, or None."""
