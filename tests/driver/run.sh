@@ -9,7 +9,9 @@
 #               of the release; byte-identical output from two sandboxes;
 #               nothing left in the temp dir; a dependency compiles in its own
 #               Mix env under the parent's config; a path in its environment
-#               (a precompiled NIF's cache) resolves from its directory
+#               (a precompiled NIF's cache) resolves from its directory; a
+#               module keeping a sandbox path for runtime warns, and nothing
+#               else does
 #   strict_deps BUILD deps that disagree with mix.exs fail, with the fix
 #   project     the deps mix.exs declares, per env, as the hub's mix.bzl gets
 #               them (the repository rule's script, not the driver)
@@ -57,6 +59,9 @@ check() { # check <description> <command...>: passes when the command succeeds
 fails() { ! "$@"; }                         # the command must fail
 says() { local text="$1"; shift; "$@" 2>&1 | tee /dev/stderr | grep -qF -- "$text"; }
 fails_saying() { local text="$1"; shift; local out; out="$("$@" 2>&1)" && return 1; printf '%s\n' "$out"; grep -qF -- "$text" <<<"$out"; }
+silent() { local out; out="$("$@" 2>&1)" || { printf '%s\n' "$out"; return 1; }; [ -z "$out" ] || { printf 'said:\n%s\n' "$out"; return 1; }; }
+keep() { local log="$1"; shift; "$@" >"$log" 2>&1; local status=$?; cat "$log"; return "$status"; } # keep <log> <command...>
+mentions() { local log="$1" text; shift; for text; do grep -qF -- "$text" "$log" || { cat "$log"; printf 'missing: %s\n' "$text"; return 1; }; done; }
 
 echo "rules_elixir driver self-test ($(elixir --short-version 2>/dev/null || echo 'elixir not on PATH'))"
 mkdir -p "$work/driver_ebin"
@@ -122,6 +127,22 @@ sandbox() {
   # cache), execroot-relative, as beam_app's spec has it.
   mkdir -p "$root/deps/nif_cache"
   env_dep_spec ', "env_paths": {"ENV_DEP_CACHE": "deps/nif_cache"}' >"$root/env_dep_paths.json"
+
+  # Compile-time paths (tests/driver/paths): a module that reads one when it
+  # runs, and one that only seems to. warnings_as_errors, which the warning
+  # about the first mustn't trip.
+  cp -R "$here/paths" "$root/apps/paths"
+  local name
+  for name in migrations quiet; do
+    printf '{"app": "paths", "version": "0.1.0", "language": "elixir", "project_dir": "apps/paths",
+      "out": "bazel-out/k8-fastbuild/bin/apps/paths/%s.beam/paths", "code_paths": [],
+      "elixir_srcs": ["apps/paths/lib/%s.ex"], "erlang_srcs": [], "leex_srcs": [], "yecc_srcs": [],
+      "include_dirs": [], "app_src": null, "mix_exs": null, "mix_env": "prod", "erlc_opts_etf": "",
+      "elixirc_opts_etf": "", "app_spec_etf": "", "mod": "", "extra_applications": [],
+      "included_applications": [], "deps_apps": [], "build_deps_apps": [], "strict_deps": false,
+      "optional_deps_apps": [], "priv": [], "include_files": [], "config": null,
+      "warnings_as_errors": true, "mix_compilers": [], "env_vars": {}}' "$name" "$name" >"$root/paths_$name.json"
+  done
 
   local beam='"mix_env": "test", "consolidated": null, "code_paths": ["'"$out"'/ebin"],
     "config": {"entry": "apps/demo/config/config.exs", "env": "test"},
@@ -244,6 +265,16 @@ check "a priv directory's contents merge into priv/, beside a renamed file" \
   test -f "$s_priv/$out/priv/demo_nif.so" -a -f "$s_priv/$out/priv/sub/data.txt" -a -f "$s_priv/$out/priv/renamed.exs"
 check "files, not the sandbox's symlinks, land in priv/" \
   test ! -L "$s_priv/$out/priv/demo_nif.so" -a ! -L "$s_priv/$out/priv/sub/data.txt"
+# A path into the sandbox among a beam's literals is gone when the code runs.
+s_quiet="$(sandbox quiet)"
+check "an app with no such path compiles with no output" silent drive "$s_quiet" compile compile.json
+check "a module keeping its compile-time __DIR__ compiles, with a warning (not an error)" \
+  keep "$work/paths.log" drive "$s1" compile paths_migrations.json
+check "the warning names the module, the path and the README section" \
+  mentions "$work/paths.log" "Paths.Migrations keeps a path into the compile sandbox" \
+  "/execroot/_main/apps/paths/priv/repo/migrations" "rules_elixir#paths-fixed-at-compile-time"
+check "paths that aren't runtime inputs don't warn (Logger, __ENV__.file, __mix_recompile__?)" \
+  silent drive "$s1" compile paths_quiet.json
 
 # ── project ─────────────────────────────────────────────────────────────────
 echo "project"
