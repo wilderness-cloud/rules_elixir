@@ -9,7 +9,8 @@ defmodule RulesElixir.Compile do
     3. Erlang sources, ordered so parse transforms and behaviours a module
        needs are compiled (and loadable) before it
     4. Elixir sources via Kernel.ParallelCompiler
-    5. beams made path-independent (RulesElixir.Reproducible)
+    5. beams made path-independent (RulesElixir.Reproducible), with a
+       warning for any module whose code keeps a sandbox path
     6. the .app file — from .app.src (rebar3) or synthesised (Mix), with the
        compile_env reads Mix would record (RulesElixir.CompileEnv)
 
