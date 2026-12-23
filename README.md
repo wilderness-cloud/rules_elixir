@@ -5,6 +5,9 @@ First-class Elixir and Erlang for Bazel 9.3 and later, on Linux and macOS 15+
 Mix task. `mix.exs` and `mix.lock` stay the source of truth for dependencies,
 and `iex -S mix` / `mix phx.server` still work for development.
 
+Its module is `wilderness_rules_elixir`, because the Bazel Central Registry's
+`rules_elixir` is a different project.
+
 ## Quick start
 
 A Mix project with a `mix.lock` needs two Bazel files. These are
@@ -12,14 +15,9 @@ A Mix project with a `mix.lock` needs two Bazel files. These are
 
 ```starlark
 # MODULE.bazel
-bazel_dep(name = "rules_elixir", version = "0.0.0")
-git_override(
-    module_name = "rules_elixir",
-    remote = "https://github.com/wilderness-cloud/rules_elixir.git",
-    commit = "…",
-)
+bazel_dep(name = "wilderness_rules_elixir", version = "…")  # the latest release
 
-elixir = use_extension("@rules_elixir//elixir:extensions.bzl", "elixir")
+elixir = use_extension("@wilderness_rules_elixir//elixir:extensions.bzl", "elixir")
 elixir.toolchain(
     otp_version = "29.1.2",
     # One per platform you build on or for: linux_{amd64,arm64} (builds.hex.pm's
@@ -44,6 +42,27 @@ mix_project(release = True)
 `bazel test //...` runs ExUnit and checks the lock; `bazel run //:iex` opens
 `iex -S mix` on the Bazel-built app; `bazel run //:release -- start` runs the
 release, as `_build/prod/rel/hello/bin/hello start` would.
+
+For shorter labels, name the repository `rules_elixir`. Every
+`@wilderness_rules_elixir//` label in this README then reads
+`@rules_elixir//`, in `load()`s and `--@…` flags alike:
+
+```starlark
+bazel_dep(name = "wilderness_rules_elixir", version = "…", repo_name = "rules_elixir")
+
+elixir = use_extension("@rules_elixir//elixir:extensions.bzl", "elixir")
+```
+
+To use a commit that isn't released yet, override the module with it:
+
+```starlark
+bazel_dep(name = "wilderness_rules_elixir")
+git_override(
+    module_name = "wilderness_rules_elixir",
+    remote = "https://github.com/wilderness-cloud/rules_elixir.git",
+    commit = "…",
+)
+```
 
 `mix_project` reads what it needs from mix.exs when the lock's repository is
 fetched: the app's name, version and `application/0`, its `elixirc_paths` per
