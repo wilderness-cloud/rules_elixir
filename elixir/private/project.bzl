@@ -32,6 +32,16 @@ this mix.lock, and this project's config. When the app is another project's
 path dependency, the other project's root sets both instead, and this
 project's config/ and mix.lock play no part, as under Mix.
 
+A target's dict (for the app, the macro's other arguments) sets its
+attributes over the defaults, each key replacing the default's value.
+`extra_srcs`, `extra_data` and `extra_deps` add to the default list instead, so
+
+    mix_project(test = {"extra_data": ["Dockerfile"]})
+
+keeps the fixtures under test/ and adds the Dockerfile. The format and lock
+tests are `size = "small"` (they take a second or two); the test keeps
+Bazel's default, as suites vary too much to guess.
+
 It is a macro (not a symbolic one): it globs the project's directories by
 Mix's conventions, and Bazel allows glob() only in a BUILD file or a legacy
 macro.
@@ -74,6 +84,48 @@ def _options(value, what):
         return value
     fail("mix_project: {} takes True, False or a dict of the target's attributes, not {}".format(what, repr(value)), stack_trace = False)
 
+# The list attributes a caller can add to with extra_<attr>, as well as
+# replace with <attr>.
+_EXTENDABLE = ["srcs", "data", "deps"]
+
+def merge_attrs(defaults, attrs, what):
+    """A target's attributes: the macro's defaults, with the caller's over them.
+
+    `<attr>` replaces the default. `extra_srcs`, `extra_data` and `extra_deps`
+    add to it instead (to the caller's `<attr>`, when both are given). An
+    entry the list already has is left out, as Bazel rejects a label listed
+    twice; when either side is a select(), the two are concatenated as they
+    are.
+
+    Args:
+        defaults: the attributes the macro declares the target with.
+        attrs: the caller's: the target's dict, or the app's arguments.
+        what: the target, for errors.
+
+    Returns:
+        The attributes to declare the target with.
+    """
+    merged = dict(defaults)
+    extras = {}
+    for key, value in attrs.items():
+        attr = key.removeprefix("extra_")
+        if attr != key and attr in _EXTENDABLE:
+            extras[attr] = value
+        else:
+            merged[key] = value
+    for attr, extra in extras.items():
+        if type(extra) not in ["list", "select"]:
+            fail("mix_project: {}'s extra_{} takes a list or a select(), not {}".format(what, attr, repr(extra)), stack_trace = False)
+        base = merged.get(attr)
+        if base == None:
+            merged[attr] = extra
+        elif type(base) == "list" and type(extra) == "list":
+            listed = {x: True for x in base}
+            merged[attr] = base + [x for x in extra if x not in listed]
+        else:
+            merged[attr] = base + extra
+    return merged
+
 def mix_project(
         _project,
         _formatter,
@@ -106,14 +158,19 @@ def mix_project(
         exclude: glob patterns no target may pick up: what Mix tasks write into
             the source tree, such as priv/static/assets/** from `mix assets.deploy`.
         test: True, False, or a dict of elixir_test attributes (ecto_repos,
-            services, size, ...) on top of the defaults.
+            services, size, ...) over the defaults. In every dict,
+            extra_srcs, extra_data and extra_deps add to the default list
+            where srcs, data and deps replace it.
         format: True, False, or a dict of elixir_format_test attributes.
-        lock: True, False, or a dict of mix_lock_test attributes.
+            Small by default.
+        lock: True, False, or a dict of mix_lock_test attributes. Small by
+            default.
         iex: True, False, or a dict of elixir_iex attributes.
         release: False, True, or a dict of elixir_release attributes (app_priv,
             ...). Off by default: it builds the whole project for prod.
-        **kwargs: elixir_app attributes, on top of (and replacing) the defaults:
-            warnings_as_errors, visibility, priv, ...
+        **kwargs: elixir_app attributes, over (and replacing) the defaults:
+            warnings_as_errors, visibility, priv, ... extra_srcs, extra_data
+            and extra_deps add to the defaults instead.
     """
     if native.package_name() != _mix_exs.package:
         fail("mix_project: call it in the BUILD file beside {}, not in //{}".format(_mix_exs, native.package_name()), stack_trace = False)
@@ -164,8 +221,7 @@ def mix_project(
         build_deps = _each_env(_build_deps),
         **root_attrs
     )
-    attrs.update(kwargs)
-    elixir_app(**attrs)
+    elixir_app(**merge_attrs(attrs, kwargs, "the app"))
 
     test_paths = _project["test"]["test_paths"]
     helpers = _glob([_under(p, "test_helper.exs") for p in test_paths], exclude)
@@ -181,8 +237,7 @@ def mix_project(
             mix_exs = "mix.exs",
             **root_attrs
         )
-        attrs.update(test_attrs)
-        elixir_test(**attrs)
+        elixir_test(**merge_attrs(attrs, test_attrs, "test"))
 
     format_attrs = _options(format, "format")
     if format_attrs != None and _formatter != None:
@@ -194,10 +249,10 @@ def mix_project(
             # runs in) before it runs plugins.
             deps = (_deps["dev"] + _build_deps["dev"]) if _formatter.plugins else [],
             mix_exs = "mix.exs",
+            size = "small",
             **root_attrs
         )
-        attrs.update(format_attrs)
-        elixir_format_test(**attrs)
+        elixir_format_test(**merge_attrs(attrs, format_attrs, "format"))
 
     lock_attrs = _options(lock, "lock")
     if lock_attrs != None and _glob(["mix.lock"], []):
@@ -207,20 +262,18 @@ def mix_project(
             mix_exs = "mix.exs",
             graph = _graph,
             path_deps = _path_deps,
+            size = "small",
         )
-        attrs.update(lock_attrs)
-        mix_lock_test(**attrs)
+        mix_lock_test(**merge_attrs(attrs, lock_attrs, "lock"))
 
     iex_attrs = _options(iex, "iex")
     if iex_attrs != None:
         # Manual: `bazel build //...` would otherwise build the whole project
         # for dev too. `bazel run //:iex` builds it when asked.
         attrs = dict(name = "iex", app = ":" + app, mix_exs = "mix.exs", tags = ["manual"], **root_attrs)
-        attrs.update(iex_attrs)
-        elixir_iex(**attrs)
+        elixir_iex(**merge_attrs(attrs, iex_attrs, "iex"))
 
     release_attrs = _options(release, "release")
     if release_attrs != None:
         attrs = dict(name = "release", app = ":" + app, mix_exs = "mix.exs", **root_attrs)
-        attrs.update(release_attrs)
-        elixir_release(**attrs)
+        elixir_release(**merge_attrs(attrs, release_attrs, "release"))

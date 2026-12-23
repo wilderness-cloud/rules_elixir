@@ -17,6 +17,10 @@ mix_project(
     # migrates the database before the app starts.
     test = {
         "ecto_repos": ["Helpdesk.Repo"],
+        # On top of the default data (test/ without its tests and helper):
+        # the resource snapshots SnapshotTest reads, where `mix ash.codegen`
+        # writes them.
+        "extra_data": glob(["priv/resource_snapshots/**"]),
         "services": [":postgres"],
         "size": "medium",
     },

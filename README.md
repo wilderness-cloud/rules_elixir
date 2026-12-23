@@ -55,10 +55,26 @@ attributes as a dict to change it, or `False` to leave it out:
 mix_project(
     exclude = ["priv/static/assets/**"],  # what Mix tasks write into the tree
     release = {"app_priv": {":static": "static"}},
-    test = {"ecto_repos": ["Shop.Repo"], "size": "medium"},
+    test = {
+        "ecto_repos": ["Shop.Repo"],
+        # Read by the suite, on top of test/'s fixtures.
+        "extra_data": ["Dockerfile", "//deploy:manifests"],
+        "size": "medium",
+    },
     warnings_as_errors = True,  # other arguments go to the app (elixir_app)
 )
 ```
+
+Each key replaces the default: `"data": [...]` is the test's whole data. The
+defaults are what Mix would see: the test's `srcs` are the `*_test.exs` files
+under the test paths, its `data` everything else there but `test_helper.exs`.
+`extra_srcs`, `extra_data` and `extra_deps` add to the default list instead,
+in any target's dict and among the app's arguments. Given both `data` and
+`extra_data`, the extra entries add to your `data`. An entry already in the
+list isn't added twice.
+
+The `format` and `lock` tests are `size = "small"`; the `test` keeps Bazel's
+default (`medium`), as suites vary. Set `size` in the dict to change either.
 
 The rules it calls are public too (see API), for projects that don't follow
 Mix's layout. [`examples/`](examples) uses them one by one.
