@@ -344,8 +344,10 @@ def host_platform(os):
     return plat
 
 def _beam_toolchains_impl(rctx):
+    # This module's labels go in as canonical ones (str(Label(...))), which
+    # name it whatever a user's MODULE.bazel calls it.
     lines = [
-        'load("@rules_elixir//elixir/private:toolchain.bzl", "beam_driver", "beam_runtime", "beam_toolchain")',
+        'load({}, "beam_driver", "beam_runtime", "beam_toolchain")'.format(repr(str(Label("//elixir/private:toolchain.bzl")))),
         "",
         'package(default_visibility = ["//visibility:public"])',
         "",
@@ -382,7 +384,7 @@ toolchain(
     name = "{plat}",
     exec_compatible_with = {constraints},
     toolchain = ":beam_{plat}",
-    toolchain_type = "@rules_elixir//elixir:toolchain_type",
+    toolchain_type = {toolchain_type},
 )
 
 beam_runtime(
@@ -395,7 +397,7 @@ toolchain(
     name = "runtime_{plat}",
     target_compatible_with = {constraints},
     toolchain = ":runtime_impl_{plat}",
-    toolchain_type = "@rules_elixir//elixir:runtime_toolchain_type",
+    toolchain_type = {runtime_toolchain_type},
 )
 
 # Runtime pieces for a release built *for* {plat} (erts + NIF headers).
@@ -417,6 +419,8 @@ alias(name = "make_{plat}", actual = "@{make}//:make")
             ex_version = rctx.attr.elixir_version,
             constraints = repr(PLATFORMS[plat].constraints),
             locale = PLATFORMS[plat].locale,
+            toolchain_type = repr(str(Label("//elixir:toolchain_type"))),
+            runtime_toolchain_type = repr(str(Label("//elixir:runtime_toolchain_type"))),
         ))
 
     # Target-platform selection for runtime pieces (release erts, NIF headers),
@@ -424,7 +428,7 @@ alias(name = "make_{plat}", actual = "@{make}//:make")
     for kind in ["erts", "otp", "erts_headers", "ei", "erl", "make"]:
         sel = {}
         for plat in rctx.attr.otp_repos:
-            sel["@rules_elixir//elixir/platforms:" + plat] = ":{}_{}".format(kind, plat)
+            sel[str(Label("//elixir/platforms:" + plat))] = ":{}_{}".format(kind, plat)
         lines.append("alias(name = {}, actual = select({}))\n".format(repr(kind), repr(sel)))
 
     rctx.file("BUILD.bazel", "\n".join(lines))

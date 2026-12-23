@@ -63,7 +63,7 @@ defmodule RulesElixir.DepsCheck do
          #{per_env_summary()}
 
          The BUILD file mirrors mix.exs per env: `only: :test` deps go in the
-         test branch of a select on @rules_elixir//elixir/settings:test, and
+         test branch of a select on @wilderness_rules_elixir//elixir/settings:test, and
          `runtime: false` deps go in build_deps. To derive both instead, give
          elixir.lock(...) a mix_exs and use mix_deps() / mix_build_deps() from
          the lock's mix.bzl. Set strict_deps = False only if the difference is

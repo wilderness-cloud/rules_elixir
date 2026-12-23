@@ -1,6 +1,6 @@
 """The `elixir` module extension: BEAM toolchains + Hex dependency hubs.
 
-    elixir = use_extension("@rules_elixir//elixir:extensions.bzl", "elixir")
+    elixir = use_extension("@wilderness_rules_elixir//elixir:extensions.bzl", "elixir")
     elixir.toolchain(
         otp_version = "29.1.2",
         otp_sha256 = {"linux_amd64": "...", "linux_arm64": "...", "macos_arm64": "..."},
@@ -59,7 +59,8 @@ _override = tag_class(attrs = {
     )),
     "extra_priv": attr.label_keyed_string_dict(doc = "Generated priv content: label → path under priv/. Replaces the NIF rules_elixir would provide."),
     "extra_deps": attr.label_list(doc = "Extra ErlangAppInfo deps."),
-    "build_file": attr.label(doc = "Replace the generated BUILD body."),
+    "build_file": attr.label(doc = "Replace the generated BUILD body. It's evaluated in the package's repository, " +
+                                   "where this module is @wilderness_rules_elixir, whatever your bazel_dep's repo_name."),
     "patches": attr.label_list(),
     "patch_strip": attr.int(default = 1),
     "compile_env": attr.string_dict(),

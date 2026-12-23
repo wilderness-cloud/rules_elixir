@@ -1,0 +1,12 @@
+{
+  "homepage": "https://github.com/wilderness-cloud/rules_elixir",
+  "maintainers": [
+    {
+      "github": "tobbbles",
+      "github_user_id": 10098811
+    }
+  ],
+  "repository": ["github:wilderness-cloud/rules_elixir"],
+  "versions": [],
+  "yanked_versions": {}
+}

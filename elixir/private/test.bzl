@@ -13,7 +13,7 @@
 
 The test target transitions its graph to env "test" (and the app's config),
 so `app` is compiled with test-only deps and elixirc_paths(:test) via
-`select(@rules_elixir//elixir/settings:test)` — the same app target serves
+`select(@wilderness_rules_elixir//elixir/settings:test)` — the same app target serves
 build, test and release. Protocols are consolidated over the test closure
 (what `mix test` does), services are started per test run, Ecto repos are
 created and migrated before the app boots (the `ecto.create`/`ecto.migrate`

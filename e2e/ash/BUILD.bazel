@@ -4,7 +4,7 @@
 #                      mix format --check-formatted, mix deps.unlock --check-unused
 
 load("@helpdesk_deps//:mix.bzl", "mix_project")
-load("@rules_elixir//elixir:defs.bzl", "test_service")
+load("@wilderness_rules_elixir//elixir:defs.bzl", "test_service")
 
 exports_files(["mix.lock"])
 

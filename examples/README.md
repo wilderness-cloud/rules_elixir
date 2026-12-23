@@ -3,6 +3,11 @@
 One Bazel workspace, a package per feature. Each package is also an ordinary
 Mix project, so `mix test` works in it too.
 
+[`MODULE.bazel`](MODULE.bazel) names the module `rules_elixir`
+(`repo_name = "rules_elixir"`), so the labels here read `@rules_elixir//…`.
+With a plain `bazel_dep(name = "wilderness_rules_elixir", …)`, write
+`@wilderness_rules_elixir//…` instead.
+
 ```sh
 cd examples
 bazel test //...

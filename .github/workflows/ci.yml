@@ -1,12 +1,17 @@
-# lint     buildifier over every Starlark file
+# lint     buildifier over every Starlark file, and no hard-coded label of
+#          this module in its own Starlark (Label("//…") instead)
 # driver   the driver behind every action and test, exercised without Bazel
 # test     `bazel test //...` in every workspace, then its test.sh if it has one:
 #            .            the rules, with Starlark unit tests (elixir/test)
 #            examples     one package per feature
 #            e2e/*        whole projects as users have them (smoke, phoenix, ash)
-#          Linux always. macOS on branches named *macos*, or when dispatched
-#          with macos ticked: its runner minutes cost ten times as much.
+#          Linux always. macOS on branches named *macos*, when dispatched with
+#          macos ticked, and for every release (release.yaml calls this with
+#          macos: true): its runner minutes cost ten times as much.
 # floor    the same, on the minimum Bazel, for the root and e2e/smoke
+# release  release.yaml's tag check, archive and notes (a release and a
+#          release candidate), then e2e/smoke from the archive, as the Bazel
+#          Central Registry's presubmit runs it
 # ci       one stable check for branch protection, whatever the matrix holds
 name: CI
 
@@ -15,6 +20,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the workspaces on macOS
+        type: boolean
+        default: false
+  # From release.yaml, on the tag being released.
+  workflow_call:
     inputs:
       macos:
         description: Also run the workspaces on macOS
@@ -38,6 +50,19 @@ jobs:
         with:
           install_args: buildifier
       - run: git ls-files -z '*.bzl' '*.bazel' | xargs -0 buildifier -mode=check
+      # The rules name their own targets with Label("//…"), and with
+      # str(Label(…)) in what they generate. A quoted "@…//" naming this module
+      # breaks for users who call it the other way: wilderness_rules_elixir,
+      # or rules_elixir through bazel_dep's repo_name. (A use_extension line
+      # is a usage example in a docstring.)
+      - name: no hard-coded label of this module in its own Starlark
+        run: |
+          hits="$(git grep -nE '"@(wilderness_)?rules_elixir//' -- '*.bzl' '*.bazel' ':(exclude)examples' ':(exclude)e2e' | grep -v 'use_extension(' || true)"
+          if [[ -n "$hits" ]]; then
+            echo "$hits"
+            echo 'Use Label("//…") here, or str(Label("//…")) in generated text.' >&2
+            exit 1
+          fi
 
   driver:
     name: driver
@@ -132,10 +157,139 @@ jobs:
         if: hashFiles(format('{0}/test.sh', matrix.workspace.path)) != ''
         run: ./test.sh
 
+  # A release without making one. check_tag.sh must take exactly the two tag
+  # forms release.yaml publishes. release_prep.sh builds this commit's archive
+  # and notes, as a release candidate and as a release, under tags that never
+  # leave the runner. Then e2e/smoke runs from the extracted archive, which is
+  # what the registry's presubmit does (.bcr/presubmit.yml): .gitattributes
+  # must leave in everything a user's build, or the smoke test, reads.
+  release:
+    name: release dry run
+    runs-on: ubuntu-latest
+    env:
+      TAG: v0.0.0
+      RC_TAG: v0.0.0-rc.1
+    steps:
+      - uses: actions/checkout@v7
+      - name: check_tag.sh
+        run: |
+          for tag in v0.1.0 v0.1.0-rc.1 v10.20.30-rc.40; do
+            .github/workflows/check_tag.sh "$tag" || { echo "rejected $tag, a release tag" >&2; exit 1; }
+          done
+          for tag in v0.1 v0.1.0-beta 0.1.0 v0.1.0-rc v0.1.0-rc.1.2 v0.1.0-rc.1-x; do
+            if .github/workflows/check_tag.sh "$tag" 2>/dev/null; then
+              echo "accepted $tag, which isn't a release tag" >&2
+              exit 1
+            fi
+          done
+          echo "accepts vX.Y.Z and vX.Y.Z-rc.N, rejects the rest"
+      - name: release_prep.sh, a release candidate
+        run: |
+          git tag "$RC_TAG"
+          .github/workflows/release_prep.sh "$RC_TAG" >rc_notes.md
+          cat rc_notes.md
+          version="${RC_TAG#v}"
+          grep -qF "release candidate for ${version%%-rc.*}" rc_notes.md || {
+            echo "the notes don't say it's a release candidate" >&2
+            exit 1
+          }
+          grep -qF "bazel_dep(name = \"wilderness_rules_elixir\", version = \"$version\")" rc_notes.md || {
+            echo "the notes lack the bazel_dep line" >&2
+            exit 1
+          }
+          tar -tzf "rules_elixir-$RC_TAG.tar.gz" | grep -qxF "rules_elixir-$version/MODULE.bazel" || {
+            echo "the archive's prefix isn't rules_elixir-$version/" >&2
+            exit 1
+          }
+      - name: release_prep.sh, a release
+        run: |
+          git tag "$TAG"
+          .github/workflows/release_prep.sh "$TAG" >release_notes.md
+          cat release_notes.md
+
+          version="${TAG#v}"
+          archive="rules_elixir-$TAG.tar.gz"
+          prefix="rules_elixir-$version/"
+          tar -tzf "$archive" >files.txt
+          echo "$(wc -l <files.txt) files in $archive"
+          for f in MODULE.bazel e2e/smoke/MODULE.bazel tools/preset.bazelrc; do
+            grep -qxF "$prefix$f" files.txt || { echo "missing from the archive: $f" >&2; exit 1; }
+          done
+          for d in examples tests e2e/phoenix e2e/ash; do
+            if grep -q "^$prefix$d/" files.txt; then echo "in the archive: $d/" >&2; exit 1; fi
+          done
+          grep -qF "bazel_dep(name = \"wilderness_rules_elixir\", version = \"$version\")" release_notes.md || {
+            echo "the notes lack the bazel_dep line" >&2
+            exit 1
+          }
+          if grep -qi 'release candidate' release_notes.md; then
+            echo "a release's notes call it a release candidate" >&2
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/archive"
+          echo "SMOKE=$RUNNER_TEMP/archive/${prefix}e2e/smoke" >>"$GITHUB_ENV"
+      # The registry checks three attestations (.bcr/README.md, Attestations).
+      # This step guards what makes them:
+      #   - the release stays a draft until publish has added its attestations;
+      #   - publish-to-bcr keeps attest on;
+      #   - the archive's name, plus .intoto.jsonl, names the archive's
+      #     attestation. release_ruleset writes it under that name, and
+      #     publish-to-bcr's attestations.json points at that name next to
+      #     source.template.json's url.
+      - name: attestations stay on
+        env:
+          RULESET: '^bazel-contrib/\.github/\.github/workflows/release_ruleset\.yaml@'
+          PUBLISH: '^bazel-contrib/publish-to-bcr/\.github/workflows/publish\.yaml@'
+        run: |
+          fail() { echo "$1" >&2; exit 1; }
+          release=.github/workflows/release.yaml
+          publish=.github/workflows/publish.yaml
+
+          n="$(yq '[.jobs[] | select((.uses // "") | test(strenv(RULESET)))] | length' "$release")"
+          [[ "$n" == 1 ]] || fail "$release calls release_ruleset.yaml $n times, not once"
+          draft="$(yq '.jobs[] | select((.uses // "") | test(strenv(RULESET))) | .with.draft' "$release")"
+          [[ "$draft" == true ]] || fail "$release's release_ruleset call has draft: $draft. It must stay true: publish uploads attestations to the draft."
+
+          n="$(yq '[.jobs[] | select((.uses // "") | test(strenv(PUBLISH)))] | length' "$publish")"
+          [[ "$n" == 1 ]] || fail "$publish calls publish-to-bcr $n times, not once"
+          attest="$(yq '.jobs[] | select((.uses // "") | test(strenv(PUBLISH))) | .with.attest' "$publish")"
+          [[ "$attest" == true || "$attest" == null ]] || fail "$publish sets attest: $attest. The registry fails a version without attestations once an earlier one has them."
+
+          version="${TAG#v}"
+          archive="rules_elixir-$TAG.tar.gz"
+          [[ -f "$archive" ]] || fail "release_prep.sh didn't write $archive"
+          files="$(yq '.jobs[] | select((.uses // "") | test(strenv(RULESET))) | .with.release_files' "$release")"
+          # shellcheck disable=SC2053 # a glob, as release_ruleset matches it
+          [[ "$archive" == $files ]] || fail "release_files ($files) doesn't match $archive"
+          url="$(jq -r .url .bcr/source.template.json)"
+          url="${url//'{OWNER}'/wilderness-cloud}"
+          url="${url//'{REPO}'/rules_elixir}"
+          url="${url//'{TAG}'/$TAG}"
+          url="${url//'{VERSION}'/$version}"
+          want="https://github.com/wilderness-cloud/rules_elixir/releases/download/$TAG/$archive"
+          [[ "$url" == "$want" ]] || fail "source.template.json's url is $url, but the release's archive is $want"
+          strip="$(jq -r .strip_prefix .bcr/source.template.json)"
+          strip="${strip//'{REPO}'/rules_elixir}"
+          strip="${strip//'{VERSION}'/$version}"
+          tar -tzf "$archive" | grep -qxF "$strip/MODULE.bazel" || fail "the archive's top directory isn't strip_prefix, $strip"
+          echo "draft: true, attest: ${attest/null/unset (true)}"
+          echo "the archive's attestation: ${url##*/}.intoto.jsonl, at ${url%/*}/"
+      - uses: bazel-contrib/setup-bazel@e1614ab8b64f375e8e1d6885bc7d47f72e8bd0b1 # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: release
+          repository-cache: true
+          module-root: e2e/smoke
+      - name: bazel test //... (e2e/smoke, from the archive)
+        working-directory: ${{ env.SMOKE }}
+        run: bazel test --config=ci //...
+
   ci:
     name: ci
     if: always()
-    needs: [lint, driver, test, floor]
+    needs: [lint, driver, test, floor, release]
     runs-on: ubuntu-latest
     steps:
       - env:

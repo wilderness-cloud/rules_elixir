@@ -92,7 +92,10 @@ unsupported_test = unittest.make(_unsupported_test)
 def _nif_make_build_test(ctx):
     env = unittest.begin(ctx)
     load_stmt, body, priv = nif_make_build(dict(_MAKE, cwd = "c_src", env = {"A": "1"}))
-    asserts.equals(env, 'load("@rules_elixir//elixir/private:nif.bzl", "nif_make")', load_stmt)
+
+    # Canonical (@@...), so it names this module whatever its user calls it.
+    asserts.equals(env, 'load("{}", "nif_make")'.format(Label("//elixir/private:nif.bzl")), load_stmt)
+    asserts.true(env, load_stmt.startswith('load("@@'), load_stmt)
     asserts.equals(env, {":native": "."}, priv)
     for want in [
         'name = "native",',
@@ -221,7 +224,7 @@ def _nif_repo_test(ctx):
 
     body = nif_precompiled_build("ex_secp256k1", "linux_amd64", {"rustler": [], "env": {"TARGET_ARCH": "x86_64"}})
     for want in [
-        'load("@rules_elixir//elixir/private:nif_precompiled.bzl", "nif_precompiled")',
+        'load("{}", "nif_precompiled")'.format(Label("//elixir/private:nif_precompiled.bzl")),
         'name = "nif",',
         'priv = glob(["priv/**"], allow_empty = True),',
         'rustler_cache = glob(["_rustler_precompiled/*"], allow_empty = True),',

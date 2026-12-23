@@ -22,8 +22,7 @@ Mix.Release's boot/sys.config builders) are used as plain libraries.
 """
 
 module(
-    name = "rules_elixir",
-    version = "0.0.0",
+    name = "wilderness_rules_elixir",
     # The minimum. CI tests it (the `floor` job) and the .bazelversion this
     # repository pins. The README's "Bazel version" section says what each
     # 9.x release brought that rules_elixir relies on.

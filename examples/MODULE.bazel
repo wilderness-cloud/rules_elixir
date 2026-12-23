@@ -1,8 +1,11 @@
 """Examples: a package per feature of rules_elixir. See README.md."""
 
-bazel_dep(name = "rules_elixir")
+# The short name, so this workspace's labels read @rules_elixir//. The e2e/
+# workspaces use the module's own name, so CI builds both spellings: nothing
+# the rules generate may assume either one.
+bazel_dep(name = "wilderness_rules_elixir", repo_name = "rules_elixir")
 local_path_override(
-    module_name = "rules_elixir",
+    module_name = "wilderness_rules_elixir",
     path = "..",
 )
 

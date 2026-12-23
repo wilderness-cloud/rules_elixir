@@ -101,8 +101,8 @@ grep -q -- '--color-base-100' "$work/bundle.css" || { echo "FAIL: daisyUI is mis
 echo "ok    release boots and serves its assets"
 
 if [[ "$(uname -s)" == "Linux" ]]; then
-  bazel build --config=ci --platforms=@rules_elixir//elixir/platforms:linux_arm64_platform //:release
-  arm="$(bazel cquery --config=ci --platforms=@rules_elixir//elixir/platforms:linux_arm64_platform --output=files //:release 2>/dev/null)"
+  bazel build --config=ci --platforms=@wilderness_rules_elixir//elixir/platforms:linux_arm64_platform //:release
+  arm="$(bazel cquery --config=ci --platforms=@wilderness_rules_elixir//elixir/platforms:linux_arm64_platform --output=files //:release 2>/dev/null)"
   for f in "$arm"/erts-*/bin/beam.smp "$arm"/lib/exqlite-*/priv/sqlite3_nif.so; do
     file -L "$f" | grep -q 'ARM aarch64' || { file -L "$f" >&2; echo "FAIL: $f is not arm64" >&2; exit 1; }
   done
