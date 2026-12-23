@@ -278,8 +278,6 @@ wrote it.
   fixes it; a platform a package has no NIF for fails only when you build
   for it. `elixir.override(native = "source")` builds a NIF from source
   even when one is published. See [`examples/nifs`](examples/nifs/BUILD.bazel).
-  (On macOS, `nif_make` is tested with the zig toolchain; apple_support's
-  wrapped clang needs Xcode's environment, which it doesn't pass yet.)
 - **No host leakage.** Actions get no HOME, no `~/.mix`, no Hex cache and no
   host OpenSSL, and inspecting a package sees nothing of your shell but PATH.
   Everything Elixir and Erlang compiles read is a declared input. A

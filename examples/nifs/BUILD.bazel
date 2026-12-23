@@ -8,7 +8,8 @@
 #                  that platform (test.sh checks).
 #   ex_secp256k1   rustler_precompiled: likewise, by its checksum-*.exs.
 #   argon2_elixir  publishes nothing: its Makefile runs (nif_make), with the
-#                  zig C toolchain MODULE.bazel registers.
+#                  C toolchain MODULE.bazel registers (zig for Linux, Xcode's
+#                  clang on a Mac).
 #   exqlite        publishes precompiled NIFs, but MODULE.bazel's
 #                  elixir.override(native = "source") runs its Makefile too.
 #

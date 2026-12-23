@@ -1,7 +1,8 @@
 import %workspace%/../tools/preset.bazelrc
 
-# C (the NIFs nifs/ builds from source) comes only from the pinned zig
-# toolchains (MODULE.bazel), never the host's.
+# C (the NIFs nifs/ builds from source) comes only from the toolchains
+# MODULE.bazel registers, never a compiler on the host's PATH: zig for Linux,
+# Xcode's clang (apple_support) for macOS.
 common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
 
 # zig's cache is $HOME/.cache/zig, which sandboxed compiles must be able to
