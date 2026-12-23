@@ -27,13 +27,14 @@ load("@rules_cc//cc:action_names.bzl", "ACTION_NAMES")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "CC_TOOLCHAIN_ATTRS", "find_cc_toolchain", "use_cc_toolchain")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
-load(":beam_app.bzl", "CONFIG_FLAG", "ENV_FLAG", "HUB_FLAG", "ROOT_FLAGS")
+load(":beam_app.bzl", "CONFIG_FLAG", "ENV_FLAG", "HUB_FLAG", "ROOTED_FLAG", "ROOT_FLAGS")
 
 def _one_config_impl(_settings, _attr):
     return {
         CONFIG_FLAG: str(Label("//elixir/settings:no_config")),
         ENV_FLAG: "prod",
         HUB_FLAG: "",
+        ROOTED_FLAG: False,
     }
 
 # A NIF reads neither the Mix env nor the config (elixir_make runs it in :prod

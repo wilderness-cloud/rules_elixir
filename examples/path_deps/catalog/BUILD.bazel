@@ -1,22 +1,19 @@
-# A library used as a path dependency (`{:catalog, path: "../catalog"}`).
+# A library used as a path dependency (`{:catalog, path: "../catalog"}`) that
+# is also a Mix project of its own, with a config/ and a mix.lock, tested on
+# its own as `mix test` in this directory would test it.
 #
-# It has no mix.lock of its own: as under Mix, its Hex deps are whatever the
-# app using it locked. @elixir_deps//:jason resolves to the jason of the root
-# target's hub (`hub = ...` on the storefront's targets).
+# Nothing here says which it is. Built or tested on its own (bazel test
+# //path_deps/catalog/...), it compiles against its own config and its own
+# lock's jason. Inside storefront, as under Mix, storefront's config and
+# storefront's lock apply instead: Mix never loads a dependency's config, and
+# resolves a path dependency's deps against the root project's lock.
 
-load("@rules_elixir//elixir:defs.bzl", "elixir_app")
+load("@catalog_deps//:mix.bzl", "mix_project")
 
+# For storefront's lock test, which reads it as Mix reads a path dep's mix.exs.
 exports_files(["mix.exs"])
 
-elixir_app(
-    name = "catalog",
-    srcs = glob(["lib/**/*.ex"]),
-    # Mix compiles a path dependency as it does a Hex one: in :prod (the
-    # default of its `env:` option), whatever env storefront builds in.
-    dep_env = "prod",
-    extra_applications = ["logger"],
-    mix_exs = "mix.exs",
-    version = "0.1.0",
-    visibility = ["//visibility:public"],
-    deps = ["@elixir_deps//:jason"],
+# config, catalog, test, lock and iex, from mix.exs.
+mix_project(
+    visibility = ["//path_deps:__subpackages__"],
 )

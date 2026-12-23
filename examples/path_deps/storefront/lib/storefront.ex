@@ -11,4 +11,9 @@ defmodule Storefront do
     |> Enum.map(& &1.price_pence)
     |> Enum.sum()
   end
+
+  @doc "The basket as JSON."
+  def basket_json(skus) do
+    Jason.encode!(%{skus: skus, total: total(skus), currency: Catalog.currency()})
+  end
 end
