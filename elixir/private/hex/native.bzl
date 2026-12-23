@@ -8,13 +8,22 @@ tools behind Bazel's back. So inspect.exs reads what the package declares, and
 Bazel provides the native half in one of these shapes:
 
   precompiled — the default, when the package publishes it (as Mix does)
-    make     elixir_make + cc_precompiler: each target platform's artifact,
+    make     elixir_make + cc_precompiler: the target platform's artifact,
              pinned by the package's own checksum.exs, from its
              make_precompiler_url, unpacked into priv/.
     rustler  rustler_precompiled: likewise pinned by checksum-<Module>.exs,
              from the `use RustlerPrecompiled` base_url (or the package's
              GitHub releases). rustler_precompiled verifies and unpacks it
              at compile time, exactly as it would online.
+
+             Each platform's artifacts are a repository of their own
+             (nif_repo_name), which the package's BUILD selects by target
+             platform, so a build fetches only those of the platforms it
+             builds for. The package's repository plans them
+             (precompiled_plans, from the checksum files it ships); the
+             platform's repository downloads what the plan names, and its
+             nif_precompiled (nif_precompiled.bzl) hands that to the
+             package's elixir_app.
   source
     make     elixir_make: the package's own Makefile, run by nif_make (nif.bzl)
              with Bazel's C toolchain, its priv/ output added to the app's.
@@ -41,6 +50,142 @@ MAKE_TRIPLES = {
 }
 
 NATIVE_CHOICES = ["", "precompiled", "source", "skip"]
+
+# A package that depends on one of these may build or publish a NIF, so the
+# extension declares its per-platform NIF repositories. Declaring costs
+# nothing: a repository nothing selects is never fetched. A git dep's lock
+# entry lists no deps, so every git dep gets them.
+NIF_TOOLS = ["cc_precompiler", "elixir_make", "rustler", "rustler_precompiled"]
+
+def nif_repo_name(hub, app, plat):
+    """The repository holding `app`'s precompiled NIF for `plat`.
+
+    Args:
+        hub: the lock's hub name.
+        app: the package's app name.
+        plat: the rules_elixir platform (linux_arm64, ...).
+
+    Returns:
+        The repository's name, a sibling of the package's `<hub>__<app>`.
+    """
+    return "{}__{}__nif_{}".format(hub, app, plat)
+
+def nif_version(name):
+    """The (major, minor) of an artifact name's "nif-X.Y", or (0, 0).
+
+    Args:
+        name: an artifact's file name, or "nif-" + a version.
+
+    Returns:
+        (major, minor) as ints.
+    """
+    i = name.find("nif-")
+    if i < 0:
+        return (0, 0)
+    parts = name[i + len("nif-"):].split("-")[0].split(".")
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        return (0, 0)
+    return (int(parts[0]), int(parts[1]))
+
+def _make_artifact(art, sums, plat, otp_nif):
+    """cc_precompiler's artifact for `plat`, or None."""
+    triple = MAKE_TRIPLES[plat]
+
+    # As elixir_make picks: the highest NIF version listed (by number, 2.17
+    # over 2.9) that the toolchain's OTP loads.
+    candidates = sorted(
+        sorted([f for f in sums if "-" + triple + "-" in f and nif_version(f) <= otp_nif]),
+        key = nif_version,
+    )
+    if not candidates:
+        return None
+    f = candidates[-1]
+    url = art["url"]
+    return {
+        "file": f,
+        "url": url.replace("@{artefact_filename}", f) if "@{artefact_filename}" in url else url.rstrip("/") + "/" + f,
+        "sha256": sums[f],
+    }
+
+def precompiled_plans(arts, checksums, version, otp_nif, platforms):
+    """What each target platform's NIF repository fetches.
+
+    Args:
+        arts: native_plan's precompiled artifact sets (each with a "base_url",
+            for rustler).
+        checksums: {checksum file named by `arts`: its text}.
+        version: the package's version, for rustler's base_url.
+        otp_nif: (major, minor), the NIF version the toolchain's OTP loads.
+        platforms: the platforms elixir.toolchain declares.
+
+    Returns:
+        (plans, missing): {platform: {"make": artifact (cc_precompiler's, if
+        any), "rustler": [artifact, ...], "env": rustler_precompiled's
+        cross-compile variables}} for the platforms every set publishes
+        something for, each artifact a {"file", "url", "sha256"}; and
+        {platform: what was looked for} for the others.
+    """
+    plans = {}
+    missing = {}
+    for plat in platforms:
+        plan = {"rustler": [], "env": {}}
+        for art in arts:
+            if art["kind"] != "rustler":
+                found = _make_artifact(art, parse_checksum_file(checksums[art["checksum_file"]]), plat, otp_nif)
+                if found:
+                    plan["make"] = found
+                else:
+                    missing[plat] = "{}, NIF {}.{} or older".format(MAKE_TRIPLES[plat], otp_nif[0], otp_nif[1])
+                continue
+
+            # Every NIF version it publishes for the triple: rustler_precompiled
+            # picks one while the package compiles.
+            triple = RUSTLER_TRIPLES[plat]
+            base_url = art["base_url"].replace("{version}", version).rstrip("/")
+            for checksum_file in art["checksum_files"]:
+                sums = parse_checksum_file(checksums[checksum_file])
+                files = sorted([f for f in sums if "-" + triple + "." in f])
+                if not files:
+                    missing[plat] = triple
+                plan["rustler"].extend([{"file": f, "url": base_url + "/" + f, "sha256": sums[f]} for f in files])
+
+            # rustler_precompiled's cross-compile override (the Nerves vars):
+            # pick the target's artifact, not the build host's. Darwin triples
+            # have no ABI part, and nothing can unset a Linux host's, so macOS
+            # targets have to be built on a Mac.
+            plan["env"] = dict(zip(["TARGET_ARCH", "TARGET_VENDOR", "TARGET_OS", "TARGET_ABI"], triple.split("-")))
+        if plat not in missing:
+            plans[plat] = plan
+    return plans, missing
+
+def nif_precompiled_build(app, plat, plan):
+    """The BUILD file of `app`'s NIF repository for `plat`.
+
+    Args:
+        app: the package's app name.
+        plat: the rules_elixir platform.
+        plan: its entry of precompiled_plans, or {} if there is none.
+
+    Returns:
+        The BUILD file's content: a nif_precompiled named "nif" over what the
+        repository downloaded, priv/ (cc_precompiler's artifact, unpacked)
+        and _rustler_precompiled/ (rustler_precompiled's, as published).
+    """
+    if not plan:
+        return "# rules_elixir: {} has no precompiled NIF for {}, and nothing selects this repository.\n".format(app, plat)
+    return """\
+# Generated by rules_elixir: {app}'s precompiled NIF for {plat}. {app}'s own
+# BUILD selects it when building for {plat}, so no other build fetches it.
+load("@rules_elixir//elixir/private:nif_precompiled.bzl", "nif_precompiled")
+
+nif_precompiled(
+    name = "nif",
+    priv = glob(["priv/**"], allow_empty = True),
+    rustler_cache = glob(["_rustler_precompiled/*"], allow_empty = True),
+    env = {env},
+    visibility = ["//visibility:public"],
+)
+""".format(app = app, plat = plat, env = repr(plan.get("env", {})))
 
 _ESCAPE = (
     "Give it a build_file or extra_priv with elixir.override(app = \"{app}\", ...), " +
@@ -142,8 +287,9 @@ nif_make(
 def missing_nif_build(app, plat, what):
     """BUILD content for a platform `app` provides no NIF for.
 
-    Every platform the toolchain declares is fetched at once, but a package
-    that skips one (say, Intel Macs) should only fail builds *for* it.
+    The package's BUILD has a branch for every platform the toolchain
+    declares, but a package that skips one (say, Intel Macs) should only
+    fail builds *for* it.
 
     Args:
         app: the package's app name.

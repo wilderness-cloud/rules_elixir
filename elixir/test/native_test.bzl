@@ -1,7 +1,16 @@
 """Unit tests for native.bzl: which shape provides a package's NIF."""
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
-load("//elixir/private/hex:native.bzl", "missing_nif_build", "native_plan", "nif_make_build")
+load(
+    "//elixir/private/hex:native.bzl",
+    "missing_nif_build",
+    "native_plan",
+    "nif_make_build",
+    "nif_precompiled_build",
+    "nif_repo_name",
+    "nif_version",
+    "precompiled_plans",
+)
 
 # What inspect.exs reports, as in examples/nifs.
 _PRECOMPILED = {"kind": "make", "url": "https://example.com/v1/@{artefact_filename}", "checksum_file": "checksum.exs"}
@@ -115,6 +124,122 @@ def _missing_nif_build_test(ctx):
 
 missing_nif_build_test = unittest.make(_missing_nif_build_test)
 
+_PLATFORMS = ["linux_amd64", "linux_arm64", "macos_amd64", "macos_arm64"]
+
+# A cc_precompiler checksum.exs, cut down: no Intel Mac build, and NIF
+# versions either side of 2.17 (2.9 sorts after 2.17 as a string).
+_LAZY_HTML_SUMS = """\
+%{
+  "lazy_html-nif-2.16-aarch64-linux-gnu-0.1.17.tar.gz" => "sha256:a16",
+  "lazy_html-nif-2.17-aarch64-linux-gnu-0.1.17.tar.gz" => "sha256:a17",
+  "lazy_html-nif-2.9-x86_64-linux-gnu-0.1.17.tar.gz" => "sha256:x09",
+  "lazy_html-nif-2.17-x86_64-linux-gnu-0.1.17.tar.gz" => "sha256:x17",
+  "lazy_html-nif-2.18-x86_64-linux-gnu-0.1.17.tar.gz" => "sha256:x18",
+  "lazy_html-nif-2.17-aarch64-apple-darwin-0.1.17.tar.gz" => "sha256:m17",
+}
+"""
+
+def _precompiled_make_test(ctx):
+    env = unittest.begin(ctx)
+    art = dict(_PRECOMPILED, url = "https://example.com/v0.1.17/@{artefact_filename}")
+    plans, missing = precompiled_plans([art], {"checksum.exs": _LAZY_HTML_SUMS}, "0.1.17", (2, 17), _PLATFORMS)
+
+    # One artifact per platform: the highest NIF version OTP 2.17 loads.
+    asserts.equals(env, ["linux_amd64", "linux_arm64", "macos_arm64"], sorted(plans.keys()))
+    asserts.equals(env, {
+        "file": "lazy_html-nif-2.17-x86_64-linux-gnu-0.1.17.tar.gz",
+        "url": "https://example.com/v0.1.17/lazy_html-nif-2.17-x86_64-linux-gnu-0.1.17.tar.gz",
+        "sha256": "x17",
+    }, plans["linux_amd64"]["make"])
+    asserts.equals(env, "a17", plans["linux_arm64"]["make"]["sha256"])
+    asserts.equals(env, "m17", plans["macos_arm64"]["make"]["sha256"])
+    asserts.equals(env, ([], {}), (plans["linux_amd64"]["rustler"], plans["linux_amd64"]["env"]))
+
+    # The platform it skips is left to the fallback.
+    asserts.equals(env, {"macos_amd64": "x86_64-apple-darwin, NIF 2.17 or older"}, missing)
+
+    # An OTP older than any build: nothing anywhere.
+    plans, missing = precompiled_plans([art], {"checksum.exs": _LAZY_HTML_SUMS}, "0.1.17", (2, 8), _PLATFORMS)
+    asserts.equals(env, ({}, _PLATFORMS), (plans, sorted(missing.keys())))
+
+    # A make_precompiler_url without the placeholder is a directory.
+    art = dict(_PRECOMPILED, url = "https://example.com/releases/")
+    plans, _ = precompiled_plans([art], {"checksum.exs": _LAZY_HTML_SUMS}, "0.1.17", (2, 17), ["macos_arm64"])
+    asserts.equals(
+        env,
+        "https://example.com/releases/lazy_html-nif-2.17-aarch64-apple-darwin-0.1.17.tar.gz",
+        plans["macos_arm64"]["make"]["url"],
+    )
+    return unittest.end(env)
+
+precompiled_make_test = unittest.make(_precompiled_make_test)
+
+def _precompiled_rustler_test(ctx):
+    env = unittest.begin(ctx)
+    sums = """\
+%{
+  "libex_secp256k1-v0.8.0-nif-2.15-aarch64-apple-darwin.so.tar.gz" => "sha256:m15",
+  "libex_secp256k1-v0.8.0-nif-2.16-x86_64-unknown-linux-gnu.so.tar.gz" => "sha256:l16",
+  "libex_secp256k1-v0.8.0-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz" => "sha256:l15",
+}
+"""
+    art = {
+        "kind": "rustler",
+        "checksum_files": ["checksum-Elixir.ExSecp256k1.Impl.exs"],
+        "base_url": "https://github.com/omgnetwork/ex_secp256k1/releases/download/v{version}/",
+    }
+    plans, missing = precompiled_plans(
+        [art],
+        {"checksum-Elixir.ExSecp256k1.Impl.exs": sums},
+        "0.8.0",
+        (2, 17),
+        ["linux_amd64", "linux_arm64", "macos_arm64"],
+    )
+
+    # Every NIF version for the triple (rustler_precompiled picks one as it
+    # compiles), and the variables that make it pick the target's.
+    linux = plans["linux_amd64"]
+    asserts.equals(env, ["l15", "l16"], [a["sha256"] for a in linux["rustler"]])
+    asserts.equals(
+        env,
+        "https://github.com/omgnetwork/ex_secp256k1/releases/download/v0.8.0/libex_secp256k1-v0.8.0-nif-2.15-x86_64-unknown-linux-gnu.so.tar.gz",
+        linux["rustler"][0]["url"],
+    )
+    asserts.equals(env, {"TARGET_ARCH": "x86_64", "TARGET_VENDOR": "unknown", "TARGET_OS": "linux", "TARGET_ABI": "gnu"}, linux["env"])
+    asserts.equals(env, None, linux.get("make"))
+
+    # A Darwin triple has no ABI.
+    asserts.equals(env, {"TARGET_ARCH": "aarch64", "TARGET_VENDOR": "apple", "TARGET_OS": "darwin"}, plans["macos_arm64"]["env"])
+    asserts.equals(env, {"linux_arm64": "aarch64-unknown-linux-gnu"}, missing)
+    return unittest.end(env)
+
+precompiled_rustler_test = unittest.make(_precompiled_rustler_test)
+
+def _nif_repo_test(ctx):
+    env = unittest.begin(ctx)
+    asserts.equals(env, "shop_deps__exqlite__nif_linux_arm64", nif_repo_name("shop_deps", "exqlite", "linux_arm64"))
+    asserts.equals(env, (2, 17), nif_version("nif-2.17"))
+    asserts.equals(env, (2, 9), nif_version("lazy_html-nif-2.9-x86_64-linux-gnu-0.1.17.tar.gz"))
+    asserts.equals(env, (0, 0), nif_version("libfoo.so.tar.gz"))
+
+    body = nif_precompiled_build("ex_secp256k1", "linux_amd64", {"rustler": [], "env": {"TARGET_ARCH": "x86_64"}})
+    for want in [
+        'load("@rules_elixir//elixir/private:nif_precompiled.bzl", "nif_precompiled")',
+        'name = "nif",',
+        'priv = glob(["priv/**"], allow_empty = True),',
+        'rustler_cache = glob(["_rustler_precompiled/*"], allow_empty = True),',
+        'env = {"TARGET_ARCH": "x86_64"},',
+        'visibility = ["//visibility:public"],',
+    ]:
+        asserts.true(env, want in body, "missing {} in:\n{}".format(want, body))
+
+    # A repository nothing selects still has a BUILD file, and no target.
+    body = nif_precompiled_build("jason", "linux_amd64", {})
+    asserts.false(env, "nif_precompiled(" in body, body)
+    return unittest.end(env)
+
+nif_repo_test = unittest.make(_nif_repo_test)
+
 def native_test_suite(name):
     unittest.suite(
         name,
@@ -123,4 +248,7 @@ def native_test_suite(name):
         unsupported_test,
         nif_make_build_test,
         missing_nif_build_test,
+        precompiled_make_test,
+        precompiled_rustler_test,
+        nif_repo_test,
     )

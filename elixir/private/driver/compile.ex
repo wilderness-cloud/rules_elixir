@@ -42,6 +42,9 @@ defmodule RulesElixir.Compile do
     gen_dir = out <> ".gen"
 
     for {k, v} <- spec["env_vars"] || %{}, do: System.put_env(k, v)
+    # Variables naming a path (a precompiled NIF's cache): absolute, before
+    # the cd below, which would leave an execroot-relative one dangling.
+    for {k, v} <- spec["env_paths"] || %{}, do: System.put_env(k, rooted(v))
 
     ebins = add_code_paths(rooted_all(spec["code_paths"]))
     # The app's own ebin goes first: modules compiled earlier in this action
