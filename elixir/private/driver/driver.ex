@@ -172,6 +172,21 @@ defmodule RulesElixir.Driver do
     Application.put_all_env(merged, persistent: true)
   end
 
+  @doc """
+  What `mix app.start` does between loading config and starting apps
+  (`Logger.App.stop/0`, which is `Application.stop(:logger)`). Logger has
+  run since the VM booted, on its defaults: a `config :logger` loaded since
+  changes nothing until it starts again. Stopped here, it starts again as a
+  dependency of the apps started next and reads its config as it does: the
+  level, `:default_handler` and `:default_formatter`. An app that doesn't
+  depend on :logger leaves it stopped, as under Mix. Only call it before
+  starting apps: under `--no-start` Mix leaves Logger as it booted.
+  """
+  def stop_logger do
+    _ = Application.stop(:logger)
+    :ok
+  end
+
   @doc "Loads (without starting) every application whose .app is on the path."
   def load_apps(ebins) do
     for ebin <- ebins,

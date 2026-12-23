@@ -5,8 +5,14 @@ defmodule RulesElixir.Test do
     1. Mix process state (env :test), the app's compile-time config for :test,
        then config/runtime.exs over it
     2. consolidated protocols first on the code path, then every lib dir
-    3. load + start the application under test (unless `no_start`)
-    4. require test_helper.exs (with ExUnit autorun forced off), then the
+    3. load the applications; unless `no_start`, stop Logger, as
+       `mix app.start` does, so that it starts again with `config :logger`
+       as a dependency of what starts next (`ecto_repos`' setup, the app).
+       Under `no_start` it keeps the defaults it booted with, as under
+       `mix test --no-start`
+    4. create + migrate `ecto_repos`, then start the application under test
+       (unless `no_start`)
+    5. require test_helper.exs (with ExUnit autorun forced off), then the
        test files, then ExUnit.run/0
 
   Bazel test-encyclopedia integration:
@@ -50,6 +56,11 @@ defmodule RulesElixir.Test do
     coverage = RulesElixir.Coverage.start(rooted_all(spec["coverage_ebins"]))
 
     File.cd!(project_dir)
+
+    # As `mix app.start` does before starting the app. Here it comes before
+    # the repos' setup too: ecto_sql, which needs :logger, starts it again,
+    # so creating and migrating them logs at the configured level.
+    unless spec["no_start"], do: stop_logger()
 
     for repo <- spec["ecto_repos"] || [], do: setup_repo(Module.concat([repo]))
 
