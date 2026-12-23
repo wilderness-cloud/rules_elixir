@@ -10,6 +10,11 @@ Each mix.lock becomes a hub (`@<hub>`) of aliases over per-package repos
   3. writes a BUILD file with an elixir_app / erlang_app whose deps point at
      sibling repos of the same hub.
 
+A precompiled NIF is a repo per platform (`@<hub>__<app>__nif_<platform>`,
+precompiled_nif): the package repo plans what each downloads, from the
+checksum files the package ships, and its BUILD selects one on the target
+platform, so a build fetches only the artifacts of the platforms it targets.
+
 Package repos are per hub rather than shared across hubs: a package's deps
 are whatever versions *that* lock resolved, and (via the config transition)
 every root compiles its graph under its own config anyway. Downloads are still
@@ -23,7 +28,18 @@ root's hub, so a project used as a path dependency gets the root's packages.
 
 load("//elixir/private:mix_project.bzl", "render_deps_hub", "render_mix_bzl")
 load("//elixir/private:repositories.bzl", "PLATFORMS", "host_platform")
-load(":native.bzl", "MAKE_TRIPLES", "NATIVE_CHOICES", "RUSTLER_TRIPLES", "missing_nif_build", "native_plan", "nif_make_build", "parse_checksum_file")
+load(
+    ":native.bzl",
+    "NATIVE_CHOICES",
+    "NIF_TOOLS",
+    "missing_nif_build",
+    "native_plan",
+    "nif_make_build",
+    "nif_precompiled_build",
+    "nif_repo_name",
+    "nif_version",
+    "precompiled_plans",
+)
 
 _ELIXIR_APPS = ["elixir", "eex", "logger", "ex_unit", "iex", "mix"]
 
@@ -37,6 +53,11 @@ _UNSET_GIT_ENV = {name: None for name in [
     "GIT_OBJECT_DIRECTORY",
     "GIT_WORK_TREE",
 ]}
+
+_NIF_PLATFORMS_DOC = (
+    "The platforms the extension declared a precompiled_nif repository (native.bzl's nif_repo_name) " +
+    "for; each reads its plan from _rules_elixir/nif_<platform>.json."
+)
 
 def _run_script(rctx, script, args, what):
     """Runs an .exs with the host BEAM toolchain, in the repository's directory."""
@@ -99,56 +120,6 @@ def _starlark_list(items):
         return "[]"
     return "[\n" + "".join(["        {},\n".format(repr(i)) for i in items]) + "    ]"
 
-def _fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_by_platform):
-    """rustler_precompiled: puts each platform's artifact where it looks first.
-
-    Returns:
-        {platform: what was looked for}, for the platforms it publishes nothing for.
-    """
-    missing = {}
-    base_url = art.get("base_url")
-    if not base_url:
-        fail(
-            ("rules_elixir: {} uses rustler_precompiled, but its `use RustlerPrecompiled` base_url " +
-             "isn't a plain string and it links no GitHub repository. Give it a build_file or " +
-             "extra_priv with elixir.override(app = \"{}\", ...).").format(rctx.attr.app, rctx.attr.app),
-            stack_trace = False,
-        )
-    base_url = base_url.replace("{version}", version).rstrip("/")
-    for checksum_file in art["checksum_files"]:
-        sums = parse_checksum_file(rctx.read(checksum_file))
-        for plat in platforms:
-            triple = RUSTLER_TRIPLES[plat]
-            files = [f for f in sums if "-" + triple + "." in f]
-            if not files:
-                missing[plat] = triple
-                continue
-            for f in files:
-                rctx.download(url = base_url + "/" + f, output = "_rustler_precompiled/" + f, sha256 = sums[f])
-
-            # rustler_precompiled's cross-compile override (the Nerves vars):
-            # pick the target's artifact, not the build host's. Darwin triples
-            # have no ABI part, and nothing can unset a Linux host's, so macOS
-            # targets have to be built on a Mac.
-            env_by_platform[plat] = dict(zip(
-                ["TARGET_ARCH", "TARGET_VENDOR", "TARGET_OS", "TARGET_ABI"],
-                triple.split("-"),
-            ))
-
-    # Relative to the package root — the compile action's working dir.
-    compile_env["RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH"] = "_rustler_precompiled"
-    return missing
-
-def _nif_version(name):
-    """The (major, minor) of an artifact name's "nif-X.Y", or (0, 0)."""
-    i = name.find("nif-")
-    if i < 0:
-        return (0, 0)
-    parts = name[i + len("nif-"):].split("-")[0].split(".")
-    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
-        return (0, 0)
-    return (int(parts[0]), int(parts[1]))
-
 def _files_under(rctx, root):
     """Every file under `root`, as paths relative to it, sorted."""
     base = str(rctx.path(root))
@@ -166,75 +137,79 @@ def _files_under(rctx, root):
                 found.append(str(p)[len(base) + 1:])
     return sorted(found)
 
-def _fetch_make_precompiled(rctx, art, platforms, nif_version, priv_by_platform):
-    """cc_precompiler: unpacks each platform's artifact, chosen at build time.
+def _precompiled(rctx, info, plan, platforms):
+    """Plans the package's precompiled NIFs, one repository per platform.
+
+    Downloads nothing: each platform's repository (precompiled_nif) reads
+    its plan from _rules_elixir/nif_<platform>.json and fetches what it
+    names, and only a build for that platform reaches it.
 
     Returns:
-        {platform: what was looked for}, for the platforms it publishes nothing for.
+        (plans, missing), as precompiled_plans gives them.
     """
-    sums = parse_checksum_file(rctx.read(art["checksum_file"]))
-    url = art["url"]
-    missing = {}
-    for plat in platforms:
-        triple = MAKE_TRIPLES[plat]
+    app = rctx.attr.app
+    checksums = {}
+    for art in plan.precompiled:
+        if art["kind"] == "rustler" and not art.get("base_url"):
+            fail(
+                ("rules_elixir: {} uses rustler_precompiled, but its `use RustlerPrecompiled` base_url " +
+                 "isn't a plain string and it links no GitHub repository. Give it a build_file or " +
+                 "extra_priv with elixir.override(app = \"{}\", ...).").format(app, app),
+                stack_trace = False,
+            )
+        for f in art.get("checksum_files") or [art["checksum_file"]]:
+            checksums[f] = rctx.read(f)
 
-        # As elixir_make picks: the highest NIF version listed (by number,
-        # 2.17 over 2.9) that the toolchain's OTP loads.
-        candidates = sorted(
-            sorted([f for f in sums if "-" + triple + "-" in f and _nif_version(f) <= nif_version]),
-            key = _nif_version,
+    plans, missing = precompiled_plans(
+        plan.precompiled,
+        checksums,
+        info.get("version") or rctx.attr.version,
+        nif_version("nif-" + info.get("nif_version", "2.17")),
+        platforms,
+    )
+    undeclared = [p for p in plans if p not in rctx.attr.nif_platforms]
+    if undeclared:
+        fail(
+            ("rules_elixir: {app} publishes precompiled NIFs, but its lock entry depends on none of {tools}, " +
+             "so the extension declared no repositories to fetch them in. Build it from source with " +
+             "elixir.override(app = \"{app}\", native = \"source\"), or say so with native = \"precompiled\".").format(
+                app = app,
+                tools = ", ".join(NIF_TOOLS),
+            ),
+            stack_trace = False,
         )
-        if not candidates:
-            missing[plat] = "{}, NIF {}.{} or older".format(triple, nif_version[0], nif_version[1])
-            continue
-        f = candidates[-1]
-        out = "_precompiled/" + plat
-        rctx.download_and_extract(
-            url = url.replace("@{artefact_filename}", f) if "@{artefact_filename}" in url else url.rstrip("/") + "/" + f,
-            sha256 = sums[f],
-            output = out,
-        )
-
-        # Each file at its path in the tarball (priv/'s layout: a NIF may
-        # load libraries beside it by relative rpath).
-        files = _files_under(rctx, out)
-        if not files:
-            fail("rules_elixir: {}'s precompiled {} is empty".format(rctx.attr.app, f), stack_trace = False)
-        priv_by_platform[plat] = {"{}/{}".format(out, rel): rel for rel in files}
-    return missing
+    return plans, missing
 
 def _native(rctx, info):
     """Provides the package's native half, in the shape native.bzl picks.
 
-    Precompiled artifacts are fetched for *every* platform the toolchain
-    declares (each by its pinned checksum) and selected at build time on the
-    target platform, so a linux_arm64 release built on an amd64 host, or on a
-    Mac, gets arm64 Linux NIFs.
+    A precompiled NIF is selected on the target platform from one repository
+    per platform, so a linux_arm64 release built on an amd64 host, or on a
+    Mac, gets arm64 Linux NIFs, and fetches no others.
 
     Returns:
-        struct(load_stmt, build_append, priv, priv_by_platform, compile_env, compile_env_by_platform)
+        struct(load_stmt, build_append, priv, priv_by_platform, nif_by_platform, compile_env)
     """
-    compile_env = dict(rctx.attr.compile_env)
+    hub = rctx.attr.hub
+    app = rctx.attr.app
     build_append = []
     priv = {}
     priv_by_platform = {}
-    env_by_platform = {}
+    nif_by_platform = {}
+    plans = {}
     load_stmt = ""
 
     # A build_file or extra_priv is the workspace providing it itself.
     if not rctx.attr.build_file and not rctx.attr.extra_priv:
-        plan = native_plan(rctx.attr.app, info.get("native"), rctx.attr.native)
+        plan = native_plan(app, info.get("native"), rctx.attr.native)
         if plan.error:
             fail(plan.error, stack_trace = False)
-        version = info.get("version") or rctx.attr.version
-        nif_version = _nif_version("nif-" + info.get("nif_version", "2.17"))
         platforms = sorted(rctx.attr.erl.values())
         missing = {}
-        for art in plan.precompiled:
-            if art["kind"] == "rustler":
-                missing.update(_fetch_rustler_precompiled(rctx, art, version, platforms, compile_env, env_by_platform))
-            else:
-                missing.update(_fetch_make_precompiled(rctx, art, platforms, nif_version, priv_by_platform))
+        if plan.precompiled:
+            plans, missing = _precompiled(rctx, info, plan, platforms)
+            for plat in plans:
+                nif_by_platform[plat] = "@{}//:nif".format(nif_repo_name(hub, app, plat))
 
         # A platform the package publishes nothing for: its Makefile there, if
         # it has one; else a target that fails only when building for it.
@@ -242,29 +217,42 @@ def _native(rctx, info):
             if plan.fallback:
                 priv_by_platform[plat] = {":native": "."}
             else:
-                label, body = missing_nif_build(rctx.attr.app, plat, what)
+                label, body = missing_nif_build(app, plat, what)
                 build_append.append(body)
                 priv_by_platform[plat] = {label: "."}
 
         # A select() needs a branch for every platform, or building for the
         # others fails on no_match_error.
-        for by_platform in [priv_by_platform, env_by_platform]:
-            if by_platform:
-                for plat in platforms:
-                    by_platform.setdefault(plat, {})
+        if priv_by_platform:
+            for plat in platforms:
+                priv_by_platform.setdefault(plat, {})
         if plan.make or (missing and plan.fallback):
             load_stmt, body, make_priv = nif_make_build(plan.make or plan.fallback)
             build_append.append(body)
             if plan.make:
                 priv = make_priv
 
+    # Every NIF repository the extension declared reads its plan, even one
+    # nothing selects (`bazel fetch --all` fetches those too).
+    for plat in rctx.attr.nif_platforms:
+        rctx.file("_rules_elixir/nif_{}.json".format(plat), json.encode(plans.get(plat, {})))
+
     return struct(
         load_stmt = load_stmt,
         build_append = "\n".join(build_append),
         priv = priv,
         priv_by_platform = priv_by_platform,
-        compile_env = compile_env,
-        compile_env_by_platform = env_by_platform,
+        nif_by_platform = nif_by_platform,
+        compile_env = dict(rctx.attr.compile_env),
+    )
+
+def _select(by_platform):
+    """A select() over target platforms: {platform: value}, one per platform."""
+
+    # No default: another platform's NIF would build, then fail to load.
+    return "select({}, no_match_error = {})".format(
+        repr({"@rules_elixir//elixir/platforms:" + p: v for p, v in sorted(by_platform.items())}),
+        repr("rules_elixir: the target platform is none of those in elixir.toolchain(otp_sha256 = ...): " + ", ".join(sorted(by_platform))),
     )
 
 def _platform_select(base, by_platform):
@@ -275,13 +263,8 @@ def _platform_select(base, by_platform):
     for plat, extra in by_platform.items():
         merged = dict(base)
         merged.update(extra)
-        branches["@rules_elixir//elixir/platforms:" + plat] = merged
-
-    # No default: another platform's NIF would build, then fail to load.
-    return "select({}, no_match_error = {})".format(
-        repr(branches),
-        repr("rules_elixir: the target platform is none of those in elixir.toolchain(otp_sha256 = ...): " + ", ".join(by_platform)),
-    )
+        branches[plat] = merged
+    return _select(branches)
 
 def _write_graph(rctx, deps, optional):
     """rules_elixir.json: what this package depends on, as Mix's converger sees it.
@@ -338,9 +321,13 @@ alias(
     rule = "elixir_app" if tool == "mix" else "erlang_app"
     extra_priv = {str(k): v for k, v in rctx.attr.extra_priv.items()}
     extra_priv.update(native.priv)
-    compile_env = native.compile_env
-    priv_by_platform = native.priv_by_platform
-    env_by_platform = native.compile_env_by_platform
+    nif = []
+    if native.nif_by_platform:
+        # Only the branch for the target platform is fetched.
+        nif = ["    precompiled_nif = {},".format(_select({
+            plat: native.nif_by_platform.get(plat)
+            for plat in rctx.attr.erl.values()
+        }))]
     lines = header + [
         'load("@rules_elixir//elixir:defs.bzl", "{}")'.format(rule),
     ] + ([native.load_stmt] if native.load_stmt else []) + [
@@ -358,7 +345,8 @@ alias(
         "    include_dirs = {},".format(repr(info.get("include_dirs", ["include"]))),
         '    data = [":files"],',
         '    priv = glob(["priv/**"], allow_empty = True),',
-        "    extra_priv = {},".format(_platform_select(extra_priv, priv_by_platform)),
+        "    extra_priv = {},".format(_platform_select(extra_priv, native.priv_by_platform)),
+    ] + nif + [
         "    mix_exs = {},".format(repr(info.get("mix_exs"))),
         "    app_src = {},".format(repr(info.get("app_src"))),
         "    app_spec_etf = {},".format(repr(info.get("app_spec_etf", ""))),
@@ -367,7 +355,7 @@ alias(
         "    deps = {},".format(_starlark_list([_dep_label(hub, d) for d in deps] + rctx.attr.extra_deps)),
         "    build_deps = {},".format(_starlark_list([_dep_label(hub, d) for d in build_deps])),
         "    optional_apps = {},".format(repr(optional)),
-        "    compile_env = {},".format(_platform_select(compile_env, env_by_platform)),
+        "    compile_env = {},".format(repr(native.compile_env)),
         # Mix compiles a dependency in :prod whatever the project's env (its
         # `env:` option's default; inspect.exs read this mix.exs in :prod too).
         '    dep_env = "prod",',
@@ -437,9 +425,39 @@ hex_package = repository_rule(
         "patch_strip": attr.int(default = 1),
         "compile_env": attr.string_dict(),
         "native": attr.string(values = NATIVE_CHOICES, doc = "elixir.override(native = ...); see native.bzl."),
+        "nif_platforms": attr.string_list(doc = _NIF_PLATFORMS_DOC),
         "erl": attr.label_keyed_string_dict(mandatory = True),
         "elixir_version_file": attr.label(mandatory = True),
         "_inspect": attr.label(default = "//elixir/private/hex:inspect.exs"),
+    },
+)
+
+def _precompiled_nif_impl(rctx):
+    plan_file = rctx.path(rctx.attr.plan)
+    plan = json.decode(rctx.read(plan_file)) if plan_file.exists else {}
+    make = plan.get("make")
+    if make:
+        rctx.download_and_extract(url = make["url"], sha256 = make["sha256"], output = "priv")
+        if not _files_under(rctx, "priv"):
+            fail("rules_elixir: {}'s precompiled {} is empty".format(rctx.attr.app, make["file"]), stack_trace = False)
+    for art in plan.get("rustler", []):
+        rctx.download(url = art["url"], output = "_rustler_precompiled/" + art["file"], sha256 = art["sha256"])
+    rctx.file("BUILD.bazel", nif_precompiled_build(rctx.attr.app, rctx.attr.platform, plan))
+
+    # Every download is pinned by the checksum the plan carries, and the plan
+    # is a watched file of the package's repository.
+    return rctx.repo_metadata(reproducible = True)
+
+precompiled_nif = repository_rule(
+    implementation = _precompiled_nif_impl,
+    doc = (
+        "One package's precompiled NIF for one platform, as its package repository planned it " +
+        "(_rules_elixir/nif_<platform>.json): only a build for that platform fetches it."
+    ),
+    attrs = {
+        "app": attr.string(mandatory = True),
+        "platform": attr.string(mandatory = True),
+        "plan": attr.label(mandatory = True, doc = "The package repository's plan for this platform."),
     },
 )
 
@@ -539,6 +557,7 @@ git_package = repository_rule(
         "patch_strip": attr.int(default = 1),
         "compile_env": attr.string_dict(),
         "native": attr.string(values = NATIVE_CHOICES, doc = "elixir.override(native = ...); see native.bzl."),
+        "nif_platforms": attr.string_list(doc = _NIF_PLATFORMS_DOC),
         "erl": attr.label_keyed_string_dict(mandatory = True),
         "elixir_version_file": attr.label(mandatory = True),
         "_inspect": attr.label(default = "//elixir/private/hex:inspect.exs"),

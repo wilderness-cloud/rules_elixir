@@ -3,7 +3,9 @@
 # it in one of a few shapes, picked from what each package declares:
 #
 #   lazy_html      cc_precompiler: the artifact it publishes for the target
-#                  platform, pinned by its own checksum.exs.
+#                  platform, pinned by its own checksum.exs. Each platform's
+#                  is a repository of its own, fetched only by a build for
+#                  that platform (test.sh checks).
 #   ex_secp256k1   rustler_precompiled: likewise, by its checksum-*.exs.
 #   argon2_elixir  publishes nothing: its Makefile runs (nif_make), with the
 #                  zig C toolchain MODULE.bazel registers.

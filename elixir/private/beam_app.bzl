@@ -9,7 +9,7 @@ would mean re-expanding the same macros in every action.
 """
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
-load(":providers.bzl", "ElixirConfigInfo", "ErlangAppInfo")
+load(":providers.bzl", "ElixirConfigInfo", "ErlangAppInfo", "PrecompiledNifInfo")
 load(":toolchain.bzl", "BEAM_TOOLCHAIN_TYPE", "beam_base_args", "beam_inputs")
 
 CONFIG_FLAG = str(Label("//elixir/settings:config"))
@@ -82,7 +82,7 @@ def _relative_to(f, label, subdir):
         return short[len(prefix):]
     return None
 
-def _priv_pairs(ctx):
+def _priv_pairs(ctx, nif):
     pairs = []
     for f in ctx.files.priv:
         rel = _relative_to(f, ctx.label, ctx.attr.priv_prefix)
@@ -101,6 +101,8 @@ def _priv_pairs(ctx):
                 pairs.append([f.path, dest.rstrip("/") or "."])
             else:
                 pairs.append([f.path, (dest.rstrip("/") + "/" + f.basename) if as_dir else dest])
+    if nif:
+        pairs.extend([[f.path, rel] for rel, f in sorted(nif.priv.items())])
     return pairs
 
 def _include_pairs(ctx):
@@ -122,6 +124,9 @@ def _beam_app_impl(ctx):
     deps = [d[ErlangAppInfo] for d in ctx.attr.deps]
     build_deps = [d[ErlangAppInfo] for d in ctx.attr.build_deps]
     compile_closure = depset(transitive = [d.transitive_lib_dirs for d in deps + build_deps])
+
+    nif = ctx.attr.precompiled_nif[PrecompiledNifInfo] if ctx.attr.precompiled_nif else None
+    compile_env = ctx.attr.compile_env | (nif.env if nif else {})
 
     project_dir = package_dir(ctx.label)
     spec = {
@@ -152,13 +157,18 @@ def _beam_app_impl(ctx):
         "build_deps_apps": [d.app_name for d in build_deps],
         "strict_deps": ctx.attr.strict_deps,
         "optional_deps_apps": ctx.attr.optional_apps,
-        "priv": _priv_pairs(ctx),
+        "priv": _priv_pairs(ctx, nif),
         "include_files": _include_pairs(ctx),
         "config": {"entry": config.entry.path, "env": env} if config.entry else None,
         "warnings_as_errors": ctx.attr.warnings_as_errors,
-        "env_vars": ctx.attr.compile_env,
+        "env_vars": compile_env,
         "mix_compilers": ctx.attr.mix_compilers,
     }
+    if nif and nif.env_paths:
+        # Execroot-relative paths, which the driver makes absolute: the
+        # compile runs in the package's directory, which may be a symlink
+        # into the repo contents cache, so `..` from it leads elsewhere.
+        spec["env_paths"] = nif.env_paths
 
     outputs = [lib_dir]
     build_path = None
@@ -196,9 +206,9 @@ def _beam_app_impl(ctx):
     ctx.actions.run(
         executable = tc.erl,
         arguments = [args],
-        inputs = depset(direct_inputs, transitive = [compile_closure, config.files, beam_inputs(tc)]),
+        inputs = depset(direct_inputs, transitive = [compile_closure, config.files, beam_inputs(tc)] + ([nif.files] if nif else [])),
         outputs = outputs,
-        env = tc.env | ctx.attr.compile_env,
+        env = tc.env | compile_env,
         mnemonic = "ElixirCompile" if ctx.attr.language == "elixir" else "ErlangCompile",
         progress_message = "Compiling %{label} (" + env + ")",
     )
@@ -283,6 +293,11 @@ _COMMON_ATTRS = {
     "extra_priv": attr.label_keyed_string_dict(
         allow_files = True,
         doc = "Generated priv content (NIF .so, digested assets): label → path under priv/.",
+    ),
+    "precompiled_nif": attr.label(
+        providers = [PrecompiledNifInfo],
+        doc = "The package's precompiled NIF for the target platform (a nif_precompiled): its files join " +
+              "priv/ and its environment the compile's. Generated Hex and git BUILD files select one per platform.",
     ),
     "deps": attr.label_list(providers = [ErlangAppInfo], doc = "Runtime dependencies (listed in the .app)."),
     "build_deps": attr.label_list(
