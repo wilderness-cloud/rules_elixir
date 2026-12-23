@@ -253,8 +253,16 @@ def _elixir_iex_impl(ctx):
     }, interactive = True)
     return [default]
 
-def _elixir_format_test_impl(ctx):
-    tc = _test_toolchain(ctx)
+def _elixir_format(ctx, tc, command, extra_spec = None):
+    """The format test and the format fix: one formatter over one file set.
+
+    Both run the driver's RulesElixir.Format on the same spec and runfiles:
+    `srcs`, the plugins and import_deps, the config. The test compares each
+    file with its formatted self; the fix writes it back into the workspace.
+
+    Returns:
+        DefaultInfo
+    """
 
     # The code path: the plugins and, as `mix format` loads every dep before
     # it runs plugins (loadpaths), the deps they call into.
@@ -276,21 +284,29 @@ def _elixir_format_test_impl(ctx):
     # remove_parens? live under `config :spark, :formatter`.
     config = ctx.attr.config[ElixirConfigInfo] if ctx.attr.config else None
 
-    spec_file = ctx.actions.declare_file(ctx.label.name + ".format.json")
+    spec_file = ctx.actions.declare_file(ctx.label.name + "." + command + ".json")
     ctx.actions.write(spec_file, mnemonic = "ElixirSpec", content = json.encode({
         "project_dir": ctx.attr.project_dir or package_short_dir(ctx.label),
         "mix_exs": ctx.file.mix_exs.short_path if ctx.file.mix_exs else None,
         "code_paths": [d.short_path + "/ebin" for d in lib_dirs.to_list()],
         "deps_paths": deps_paths,
         "config": {"entry": config.entry.short_path, "env": "dev"} if config and config.entry else None,
-    }))
-    launcher = _write_launcher(ctx, tc, "format", spec_file)
+    } | (extra_spec or {})))
+    launcher = _write_launcher(ctx, tc, command, spec_file)
     runfiles = ctx.runfiles(
         files = ctx.files.srcs + [spec_file] + ([ctx.file.mix_exs] if ctx.file.mix_exs else []),
         transitive_files = depset(transitive = [lib_dirs, beam_inputs(tc)] + [t.files for t in ctx.attr.import_deps] +
                                                ([config.files] if config else [])),
     )
-    return [DefaultInfo(executable = launcher, runfiles = runfiles)]
+    return DefaultInfo(executable = launcher, runfiles = runfiles)
+
+def _elixir_format_test_impl(ctx):
+    return [_elixir_format(ctx, _test_toolchain(ctx), "format", {"fix_target": ctx.attr.fix_target})]
+
+def _elixir_format_fix_impl(ctx):
+    # `bazel run` runs it where Bazel runs: the default exec group's OTP, as
+    # for elixir_iex, not the test group's.
+    return [_elixir_format(ctx, ctx.toolchains[BEAM_TOOLCHAIN_TYPE], "format_fix")]
 
 def _mix_lock_test_impl(ctx):
     tc = _test_toolchain(ctx)
@@ -384,6 +400,17 @@ Useful to poke at exactly what CI built and tested.""",
     toolchains = [BEAM_TOOLCHAIN_TYPE],
 )
 
+_FORMAT_ATTRS = {
+    "srcs": attr.label_list(allow_files = True, doc = ".formatter.exs files and the sources they cover."),
+    "import_deps": attr.label_list(allow_files = True, doc = "`@hub//:<pkg>.files` of each :import_deps package."),
+    "plugins": attr.label_list(providers = [ErlangAppInfo], doc = "Apps providing :plugins modules."),
+    "deps": attr.label_list(providers = [ErlangAppInfo], doc = "Apps the plugins call into, loaded as `mix format` loads deps."),
+    "mix_exs": attr.label(allow_single_file = ["mix.exs"]),
+    "project_dir": attr.string(doc = "Defaults to this package."),
+    "config": attr.label(providers = [ElixirConfigInfo]),
+    "hub": attr.string(),
+}
+
 elixir_format_test = rule(
     implementation = _elixir_format_test_impl,
     test = True,
@@ -410,19 +437,48 @@ the app's test, to reuse that graph).
 Before it runs plugins, `mix format` loads every dep. A plugin that calls into
 them needs them in `deps`: Spark.Formatter calls each DSL that
 `config :spark, :formatter` names (Ash.Resource...), so an Ash app sets
-`deps = mix_deps()`.""",
-    attrs = {
-        "srcs": attr.label_list(allow_files = True, doc = ".formatter.exs files and the sources they cover."),
-        "import_deps": attr.label_list(allow_files = True, doc = "`@hub//:<pkg>.files` of each :import_deps package."),
-        "plugins": attr.label_list(providers = [ErlangAppInfo], doc = "Apps providing :plugins modules."),
-        "deps": attr.label_list(providers = [ErlangAppInfo], doc = "Apps the plugins call into, loaded as `mix format` loads deps."),
-        "mix_exs": attr.label(allow_single_file = ["mix.exs"]),
-        "project_dir": attr.string(doc = "Defaults to this package."),
-        "config": attr.label(providers = [ElixirConfigInfo]),
-        "hub": attr.string(),
+`deps = mix_deps()`.
+
+elixir_format_fix, with the same attributes, writes the formatting back.""",
+    attrs = _FORMAT_ATTRS | {
+        "fix_target": attr.string(doc = "The elixir_format_fix a failure says to `bazel run` (mix_project sets it); otherwise it says `mix format`."),
         "_kind": attr.string(default = "elixir_format_test"),
     },
     exec_groups = TEST_EXEC_GROUPS,
+)
+
+elixir_format_fix = rule(
+    implementation = _elixir_format_fix_impl,
+    executable = True,
+    cfg = test_transition,
+    doc = """`mix format` under `bazel run`: writes the formatted files back.
+
+    elixir_format_fix(
+        name = "format_fix",
+        # The same attributes as the elixir_format_test it fixes.
+        srcs = [".formatter.exs"] + glob(["*.exs", "config/**", "lib/**", "test/**"]),
+        import_deps = ["@shop_deps//:ecto.files", "@shop_deps//:phoenix.files"],
+        plugins = ["@shop_deps//:phoenix_live_view"],
+        mix_exs = "mix.exs",
+        tags = ["manual"],
+    )
+
+`bazel run //apps/shop:format_fix` formats exactly the files elixir_format_test
+checks with the same attributes, with the same formatter: the import_deps come
+from the Hex package repos and the plugins are Bazel-built, so nothing needs
+`mix deps.get`. Each file is read and written at its place in the workspace
+(`$BUILD_WORKSPACE_DIRECTORY`), not through the runfiles. It prints the files
+it changed, and exits 0 whether or not it changed any. A file that fails to
+format is named and fails it, after the others are written.
+
+The files are the .formatter.exs :inputs among `srcs`. With `srcs` a glob, as
+mix_project() declares them, Bazel globs again whenever a directory's listing
+changes, so a new file is formatted on the next `bazel run`. A file `srcs`
+leaves out is neither checked nor fixed.""",
+    attrs = _FORMAT_ATTRS | {
+        "_kind": attr.string(default = "elixir_format_fix"),
+    },
+    toolchains = [BEAM_TOOLCHAIN_TYPE],
 )
 
 mix_lock_test = rule(

@@ -23,8 +23,9 @@ def root_settings(settings, attr, env = None):
     """The settings a root sets for everything under it.
 
     Its `config` and `hub`, where it has them, and the Mix env it compiles
-    for. elixir_test, elixir_iex, elixir_format_test and elixir_release are
-    always the root of their graph; an app is when built on its own.
+    for. elixir_test, elixir_iex, elixir_format_test, elixir_format_fix and
+    elixir_release are always the root of their graph; an app is when built
+    on its own.
     """
     return {
         CONFIG_FLAG: attr.config if getattr(attr, "config", None) else settings[CONFIG_FLAG],

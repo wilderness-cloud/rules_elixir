@@ -20,6 +20,7 @@ defmodule RulesElixir.Driver do
         "test" -> RulesElixir.Test.run(spec, rest)
         "run" -> RulesElixir.Run.run(spec, rest)
         "format" -> RulesElixir.Format.run(spec)
+        "format_fix" -> RulesElixir.Format.fix(spec)
         "lock" -> RulesElixir.Lock.run(spec)
         "release" -> RulesElixir.Release.run(spec)
         "digest" -> RulesElixir.Digest.run(spec)
