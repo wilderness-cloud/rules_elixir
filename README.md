@@ -245,7 +245,10 @@ wrote it.
   NIF itself. By default that's the artifact the package publishes for the
   target platform (cc_precompiler, rustler_precompiled), pinned by the
   checksum file it ships, at the highest NIF version the toolchain's OTP
-  loads, as Mix fetches by default. A package that publishes none, or none
+  loads, as Mix fetches by default. Each platform's artifact is a
+  repository of its own (`<hub>__<app>__nif_<platform>`), which the
+  package selects on the target platform: a build downloads only the NIFs
+  of the platforms it builds for. A package that publishes none, or none
   for that platform, or forces a build (`make_force_build`, a `-dev`
   version) has its own Makefile run (elixir_make), with the workspace's C
   toolchain and a pinned GNU make: for any Linux target from any host, and

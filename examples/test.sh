@@ -6,8 +6,58 @@
 #      is in it too, at 0%, from its baseline.
 #   2. on Linux, the NIFs nifs/ builds from source (argon2_elixir and exqlite,
 #      their own Makefiles under zig) cross-build for linux_arm64.
+#   3. a build fetches the precompiled NIFs of the platform it targets and no
+#      other's: lazy_html's and ex_secp256k1's for linux_arm64, which then
+#      compile in without the network.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# Each package's precompiled NIF for each platform is a repository of its
+# own, which only that platform's branch of the package's select() names. In
+# an output base of its own, so that nothing an earlier build fetched counts;
+# with no disk cache and no network, so that the compiles run and have to find
+# the artifacts where the repositories put them (rustler_precompiled would
+# download its own otherwise).
+base="$(mktemp -d "${TMPDIR:-/tmp}/rules_elixir_nifs.XXXXXX")"
+fresh=(--output_base="$base")
+cleanup() {
+  bazel "${fresh[@]}" shutdown >/dev/null 2>&1 || true
+  chmod -R u+w "$base" 2>/dev/null || true
+  rm -rf "$base"
+}
+trap cleanup EXIT
+one=(--config=ci --platforms=@rules_elixir//elixir/platforms:linux_arm64_platform
+  --experimental_convenience_symlinks=ignore --disk_cache= --sandbox_default_allow_network=false)
+bazel "${fresh[@]}" build "${one[@]}" @nifs_deps//:lazy_html @nifs_deps//:ex_secp256k1
+
+# external/ holds the repositories this output base fetched, by canonical name
+# (…+<hub>__<app>__nif_<platform>), each with a .marker file beside it.
+fetched="$(ls "$base/external" | sed -nE 's/^.*[+~]([^+~]+__nif_[a-z0-9_]+)$/\1/p' | sort | xargs)"
+want="nifs_deps__ex_secp256k1__nif_linux_arm64 nifs_deps__lazy_html__nif_linux_arm64"
+if [[ "$fetched" != "$want" ]]; then
+  ls "$base/external" >&2
+  echo "FAIL: a linux_arm64 build fetched the NIF repositories '$fetched', not '$want'" >&2
+  exit 1
+fi
+for pkg in "$base"/external/*+nifs_deps__lazy_html "$base"/external/*+nifs_deps__ex_secp256k1; do
+  if [[ -e "$pkg/_precompiled" || -e "$pkg/_rustler_precompiled" ]]; then
+    echo "FAIL: $pkg downloaded NIFs itself" >&2
+    exit 1
+  fi
+done
+echo "ok    a linux_arm64 build fetched linux_arm64's precompiled NIFs and no other platform's"
+
+execroot="$(bazel "${fresh[@]}" info "${one[@]}" execution_root 2>/dev/null)"
+for app in lazy_html ex_secp256k1; do
+  dir="$(bazel "${fresh[@]}" cquery "${one[@]}" --output=files "@nifs_deps//:$app" 2>/dev/null)"
+  nifs="$(find -L "$execroot/$dir" -path '*/priv/*.so')"
+  [[ -n "$nifs" ]] || { find -L "$execroot/$dir" >&2; echo "FAIL: $app has no NIF in priv/" >&2; exit 1; }
+  for f in $nifs; do
+    file -L "$f" | grep -q 'ARM aarch64' || { file -L "$f" >&2; echo "FAIL: $f is not arm64" >&2; exit 1; }
+  done
+  echo "ok    $app: its precompiled NIF for linux_arm64 (${nifs##*/}), compiled in offline"
+done
+bazel "${fresh[@]}" shutdown >/dev/null 2>&1 || true
 
 if [[ "$(uname -s)" == "Linux" ]]; then
   arm=(--config=ci --platforms=@rules_elixir//elixir/platforms:linux_arm64_platform)

@@ -24,8 +24,8 @@ OTP/Elixir to inspect its mix.exs, and how it names its sibling deps.
 
 load("//elixir/private:mix_lock.bzl", "lock_entries")
 load("//elixir/private:repositories.bzl", "PLATFORMS", "beam_toolchains", "elixir_archive", "make_tool", "otp_archive")
-load("//elixir/private/hex:native.bzl", "NATIVE_CHOICES")
-load("//elixir/private/hex:repositories.bzl", "deps_hub", "git_package", "hex_hub", "hex_package")
+load("//elixir/private/hex:native.bzl", "NATIVE_CHOICES", "NIF_TOOLS", "nif_repo_name")
+load("//elixir/private/hex:repositories.bzl", "deps_hub", "git_package", "hex_hub", "hex_package", "precompiled_nif")
 
 _toolchain = tag_class(attrs = {
     "otp_version": attr.string(mandatory = True),
@@ -72,6 +72,22 @@ _override = tag_class(attrs = {
 
 def _otp_repo(version, plat):
     return "elixir_otp_{}_{}".format(version.replace(".", "_"), plat)
+
+def _may_fetch_nif(entry, override):
+    """Whether a lock entry may need precompiled NIF repositories.
+
+    A package can only publish one if it depends on a precompiler, and an
+    override can rule it out. Over-declaring is free: nothing fetches a
+    repository its package's BUILD doesn't select.
+    """
+    if override:
+        if override.build_file or override.extra_priv or override.native in ["source", "skip"]:
+            return False
+        if override.native == "precompiled":
+            return True
+    if entry.kind == "git":
+        return True
+    return any([d in NIF_TOOLS for d in entry.deps])
 
 def _elixir_impl(mctx):
     toolchain = None
@@ -144,14 +160,27 @@ def _elixir_impl(mctx):
             versions = {}
             for app, e in entries.items():
                 o = overrides.get((lock.name, app)) or overrides.get(("*", app))
+                package_repo = "{}__{}".format(lock.name, app)
+                nif_platforms = sorted(erl_labels.values()) if _may_fetch_nif(e, o) else []
+
+                # One repository per platform for its precompiled NIF, each
+                # fetched only by a build for that platform.
+                for plat in nif_platforms:
+                    precompiled_nif(
+                        name = nif_repo_name(lock.name, app, plat),
+                        app = app,
+                        platform = plat,
+                        plan = "@{}//:_rules_elixir/nif_{}.json".format(package_repo, plat),
+                    )
                 common = dict(
-                    name = "{}__{}".format(lock.name, app),
+                    name = package_repo,
                     hub = lock.name,
                     app = app,
                     known_apps = known,
                     source = str(lock.lockfile),
                     erl = erl_labels,
                     elixir_version_file = elixir_version_file,
+                    nif_platforms = nif_platforms,
                 )
                 if o:
                     common.update(

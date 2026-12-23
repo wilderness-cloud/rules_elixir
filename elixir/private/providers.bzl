@@ -16,6 +16,19 @@ include/. Its basename is the application name, so `code:lib_dir/1` and
     },
 )
 
+PrecompiledNifInfo = provider(
+    doc = """A package's precompiled NIF for the target platform (nif_precompiled).
+
+What elixir_app's precompiled_nif adds to the package's compile: `priv` to its
+priv/, `env` and `env_paths` to its environment, `files` to its inputs.""",
+    fields = {
+        "priv": "dict[str, File]: path under priv/ → file",
+        "files": "depset[File]: every file the compile reads",
+        "env": "dict[str, str]: compile environment",
+        "env_paths": "dict[str, str]: compile environment naming a path, execroot-relative here; the compile sees it absolute",
+    },
+)
+
 ElixirConfigInfo = provider(
     doc = "Compile-time application config: config/config.exs and everything it imports.",
     fields = {

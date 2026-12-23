@@ -8,7 +8,8 @@
 #   compile     beams + .app; compile_env recorded; build-only deps kept out
 #               of the release; byte-identical output from two sandboxes;
 #               nothing left in the temp dir; a dependency compiles in its own
-#               Mix env under the parent's config
+#               Mix env under the parent's config; a path in its environment
+#               (a precompiled NIF's cache) resolves from its directory
 #   strict_deps BUILD deps that disagree with mix.exs fail, with the fix
 #   project     the deps mix.exs declares, per env, as the hub's mix.bzl gets
 #               them (the repository rule's script, not the driver)
@@ -106,14 +107,21 @@ sandbox() {
   # with dep_env = "prod".
   mkdir -p "$root/deps"
   cp -R "$here/env_dep" "$root/deps/env_dep"
-  printf '{"app": "env_dep", "version": "0.1.0", "language": "elixir", "project_dir": "deps/env_dep",
-    "out": "%s", "code_paths": [], "elixir_srcs": ["deps/env_dep/lib/env_dep.ex"], "erlang_srcs": [],
-    "leex_srcs": [], "yecc_srcs": [], "include_dirs": [], "app_src": null, "mix_exs": null,
-    "mix_env": "prod", "parent_env": "test", "erlc_opts_etf": "", "elixirc_opts_etf": "",
-    "app_spec_etf": "", "mod": "", "extra_applications": [], "included_applications": [],
-    "deps_apps": [], "build_deps_apps": [], "strict_deps": false, "optional_deps_apps": [],
-    "priv": [], "include_files": [], "config": {"entry": "deps/env_dep/config/config.exs", "env": "test"},
-    "warnings_as_errors": true, "mix_compilers": [], "env_vars": {}}' "$dep_out" >"$root/env_dep.json"
+  env_dep_spec() { # env_dep_spec [<more members>]
+    printf '{"app": "env_dep", "version": "0.1.0", "language": "elixir", "project_dir": "deps/env_dep",
+      "out": "%s", "code_paths": [], "elixir_srcs": ["deps/env_dep/lib/env_dep.ex"], "erlang_srcs": [],
+      "leex_srcs": [], "yecc_srcs": [], "include_dirs": [], "app_src": null, "mix_exs": null,
+      "mix_env": "prod", "parent_env": "test", "erlc_opts_etf": "", "elixirc_opts_etf": "",
+      "app_spec_etf": "", "mod": "", "extra_applications": [], "included_applications": [],
+      "deps_apps": [], "build_deps_apps": [], "strict_deps": false, "optional_deps_apps": [],
+      "priv": [], "include_files": [], "config": {"entry": "deps/env_dep/config/config.exs", "env": "test"},
+      "warnings_as_errors": true, "mix_compilers": [], "env_vars": {}%s}' "$dep_out" "${1:-}"
+  }
+  env_dep_spec >"$root/env_dep.json"
+  # A variable naming a sibling repository's directory (a precompiled NIF's
+  # cache), execroot-relative, as beam_app's spec has it.
+  mkdir -p "$root/deps/nif_cache"
+  env_dep_spec ', "env_paths": {"ENV_DEP_CACHE": "deps/nif_cache"}' >"$root/env_dep_paths.json"
 
   local beam='"mix_env": "test", "consolidated": null, "code_paths": ["'"$out"'/ebin"],
     "config": {"entry": "apps/demo/config/config.exs", "env": "test"},
@@ -220,6 +228,10 @@ check "compiles a dependency under a test project" drive "$s1" compile env_dep.j
 # (:prod), the MIX_ENV variable and the config are the project's.
 check "a dependency sees Mix.env() :prod, MIX_ENV=test and config_env() :test" \
   elixir -pa "$s1/$dep_out/ebin" -e '{:prod, "test", :test} = EnvDep.seen()'
+s_paths="$(sandbox paths)"
+check "compiles with a variable naming a path (env_paths)" drive "$s_paths" compile env_dep_paths.json
+check "the path still names its directory from the package's, where the compile runs" \
+  elixir -pa "$s_paths/$dep_out/ebin" -e 'true = EnvDep.cache_found()'
 # Mix adds :debug_info to the project's erlc_options, [] by default. (Fresh
 # sandboxes: compiling over existing beams warns, and warnings are errors.)
 s_erlc="$(sandbox erlc)"
