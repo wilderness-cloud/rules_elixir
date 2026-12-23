@@ -133,4 +133,5 @@ The tag runs [`release.yaml`](.github/workflows/release.yaml):
 If the gate or CI fails, nothing is published. Delete the tag
 (`git push origin --delete v0.1.0 && git tag -d v0.1.0`), fix `main`, and tag
 again. [`.bcr/README.md`](.bcr/README.md) lists what the first release needs
-set up.
+set up, explains the attestations the registry checks, and gives the commands
+that verify a release once it's out.
