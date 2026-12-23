@@ -1,0 +1,61 @@
+# Opens the Bazel Central Registry pull request for a release: the entry made
+# from .bcr/'s templates, pushed to a fork of the registry.
+#
+# Needs, set up once by a maintainer:
+#
+#   registry_fork        a fork of bazelbuild/bazel-central-registry (below)
+#   BCR_PUBLISH_TOKEN    a repository secret: a classic personal access token
+#                        with the `repo` and `workflow` scopes, of an account
+#                        that can push to the fork
+#
+# The pull request opens as a draft. Marking it ready for review is how a
+# maintainer listed in .bcr/metadata.template.json approves it.
+name: Publish to BCR
+
+on:
+  # From release.yaml, once the release exists.
+  workflow_call:
+    inputs:
+      tag_name:
+        required: true
+        type: string
+      # Unset: the calling run, which made the artifacts.
+      release_run_id:
+        required: false
+        type: string
+    secrets:
+      publish_token:
+        required: true
+  # To retry a failed publish by hand, from the Actions tab.
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: The git tag being released, e.g. v0.1.0
+        required: true
+        type: string
+      release_run_id:
+        description: >-
+          The ID of the Release workflow run for that tag (from its URL). The
+          archive and its attestations are that run's artifacts: a draft
+          release's files can't be downloaded by URL.
+        required: true
+        type: string
+
+jobs:
+  publish:
+    # https://github.com/bazel-contrib/publish-to-bcr/blob/main/.github/workflows/publish.yaml
+    uses: bazel-contrib/publish-to-bcr/.github/workflows/publish.yaml@v1.7.0
+    with:
+      tag_name: ${{ inputs.tag_name }}
+      release_artifacts_run_id: ${{ inputs.release_run_id || github.run_id }}
+      # Where the entry's branch is pushed, and the pull request opened from.
+      registry_fork: wilderness-cloud/bazel-central-registry
+      # A personal token opens the pull request as its owner, who then marks
+      # it ready for review. A machine user's token would set false.
+      draft: true
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    secrets:
+      publish_token: ${{ secrets.publish_token || secrets.BCR_PUBLISH_TOKEN }}

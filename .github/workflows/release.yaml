@@ -1,0 +1,53 @@
+# Cuts a release when a version tag is pushed, then publishes it to the Bazel
+# Central Registry (publish.yaml).
+#
+#   release   bazel-contrib's reusable workflow: tests the root at the tag, runs
+#             release_prep.sh (the archive and the notes), attests the archive
+#             and opens a draft GitHub release with both. A draft, so that the
+#             publish job can still attach its attestations once releases are
+#             immutable.
+#   publish   publish.yaml: the registry entry, as a pull request from the fork
+#   finalize  publishes the draft release, once the registry's pull request is
+#             open
+#
+# A failed publish leaves the release a draft. Fix the cause, then run
+# publish.yaml by hand for the tag (Actions > Publish to BCR > Run workflow),
+# and publish the draft.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  id-token: write
+  attestations: write
+  contents: write
+
+jobs:
+  release:
+    # https://github.com/bazel-contrib/.github/blob/master/.github/workflows/release_ruleset.yaml
+    uses: bazel-contrib/.github/.github/workflows/release_ruleset.yaml@v7.7.0
+    with:
+      release_files: rules_elixir-*.tar.gz
+      bazel_test_command: bazel test --config=ci //...
+      prerelease: false
+      draft: true
+      tag_name: ${{ github.ref_name }}
+
+  publish:
+    needs: release
+    uses: ./.github/workflows/publish.yaml
+    with:
+      tag_name: ${{ github.ref_name }}
+    secrets:
+      publish_token: ${{ secrets.BCR_PUBLISH_TOKEN }}
+
+  finalize:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
+        with:
+          tag_name: ${{ github.ref_name }}

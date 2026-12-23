@@ -1,0 +1,9 @@
+# What `git archive` leaves out of a release archive
+# (.github/workflows/release_prep.sh): what this repository tests the rules
+# with, which no user's build reads. e2e/smoke stays: the registry runs it
+# from the archive (.bcr/presubmit.yml), with tools/preset.bazelrc, which its
+# .bazelrc imports.
+/examples export-ignore
+/e2e/ash export-ignore
+/e2e/phoenix export-ignore
+/tests export-ignore

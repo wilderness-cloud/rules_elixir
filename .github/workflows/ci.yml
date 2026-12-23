@@ -7,6 +7,8 @@
 #          Linux always. macOS on branches named *macos*, or when dispatched
 #          with macos ticked: its runner minutes cost ten times as much.
 # floor    the same, on the minimum Bazel, for the root and e2e/smoke
+# release  release.yaml's archive and notes, then e2e/smoke from that archive,
+#          as the Bazel Central Registry's presubmit runs it
 # ci       one stable check for branch protection, whatever the matrix holds
 name: CI
 
@@ -132,10 +134,57 @@ jobs:
         if: hashFiles(format('{0}/test.sh', matrix.workspace.path)) != ''
         run: ./test.sh
 
+  # A release without making one: release_prep.sh builds this commit's archive
+  # and notes under a tag that never leaves the runner. Then e2e/smoke runs from
+  # the extracted archive, which is what the registry's presubmit does
+  # (.bcr/presubmit.yml): .gitattributes must leave in everything a user's
+  # build, or the smoke test, reads.
+  release:
+    name: release dry run
+    runs-on: ubuntu-latest
+    env:
+      TAG: v0.0.0-ci
+    steps:
+      - uses: actions/checkout@v7
+      - name: release_prep.sh
+        run: |
+          git tag "$TAG"
+          .github/workflows/release_prep.sh "$TAG" >release_notes.md
+          cat release_notes.md
+
+          version="${TAG#v}"
+          archive="rules_elixir-$TAG.tar.gz"
+          prefix="rules_elixir-$version/"
+          tar -tzf "$archive" >files.txt
+          echo "$(wc -l <files.txt) files in $archive"
+          for f in MODULE.bazel e2e/smoke/MODULE.bazel tools/preset.bazelrc; do
+            grep -qxF "$prefix$f" files.txt || { echo "missing from the archive: $f" >&2; exit 1; }
+          done
+          for d in examples tests e2e/phoenix e2e/ash; do
+            if grep -q "^$prefix$d/" files.txt; then echo "in the archive: $d/" >&2; exit 1; fi
+          done
+          grep -qF "bazel_dep(name = \"wilderness_rules_elixir\", version = \"$version\")" release_notes.md || {
+            echo "the notes lack the bazel_dep line" >&2
+            exit 1
+          }
+
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/archive"
+          echo "SMOKE=$RUNNER_TEMP/archive/${prefix}e2e/smoke" >>"$GITHUB_ENV"
+      - uses: bazel-contrib/setup-bazel@e1614ab8b64f375e8e1d6885bc7d47f72e8bd0b1 # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: release
+          repository-cache: true
+          module-root: e2e/smoke
+      - name: bazel test //... (e2e/smoke, from the archive)
+        working-directory: ${{ env.SMOKE }}
+        run: bazel test --config=ci //...
+
   ci:
     name: ci
     if: always()
-    needs: [lint, driver, test, floor]
+    needs: [lint, driver, test, floor, release]
     runs-on: ubuntu-latest
     steps:
       - env:

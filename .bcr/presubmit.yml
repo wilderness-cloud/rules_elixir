@@ -1,0 +1,21 @@
+# What the registry runs on each version before accepting it: e2e/smoke, the
+# README's quick start, from the release archive, with this module resolved
+# from the registry entry under test.
+#
+#   ubuntu2404    builds.hex.pm's Linux OTP is built on Ubuntu 24.04, and
+#                 needs its glibc (2.39) or newer
+#   macos_arm64   erlef/otp_builds' OTP, as CI's macOS job runs it
+#
+# Bazel 9 only: MODULE.bazel's bazel_compatibility is >=9.3.0.
+bcr_test_module:
+  module_path: "e2e/smoke"
+  matrix:
+    platform: ["ubuntu2404", "macos_arm64"]
+    bazel: ["9.*"]
+  tasks:
+    run_tests:
+      name: "Run test module"
+      platform: ${{ platform }}
+      bazel: ${{ bazel }}
+      test_targets:
+        - "//..."
