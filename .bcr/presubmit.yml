@@ -6,12 +6,13 @@
 #                 needs its glibc (2.39) or newer
 #   macos_arm64   erlef/otp_builds' OTP, as CI's macOS job runs it
 #
-# Bazel 9 only: MODULE.bazel's bazel_compatibility is >=9.3.0.
+# Bazel 9 only (the latest 9.x): MODULE.bazel's bazel_compatibility is
+# >=9.3.0.
 bcr_test_module:
   module_path: "e2e/smoke"
   matrix:
     platform: ["ubuntu2404", "macos_arm64"]
-    bazel: ["9.*"]
+    bazel: ["9.x"]
   tasks:
     run_tests:
       name: "Run test module"

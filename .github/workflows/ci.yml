@@ -5,11 +5,13 @@
 #            .            the rules, with Starlark unit tests (elixir/test)
 #            examples     one package per feature
 #            e2e/*        whole projects as users have them (smoke, phoenix, ash)
-#          Linux always. macOS on branches named *macos*, or when dispatched
-#          with macos ticked: its runner minutes cost ten times as much.
+#          Linux always. macOS on branches named *macos*, when dispatched with
+#          macos ticked, and for every release (release.yaml calls this with
+#          macos: true): its runner minutes cost ten times as much.
 # floor    the same, on the minimum Bazel, for the root and e2e/smoke
-# release  release.yaml's archive and notes, then e2e/smoke from that archive,
-#          as the Bazel Central Registry's presubmit runs it
+# release  release.yaml's tag check, archive and notes (a release and a
+#          release candidate), then e2e/smoke from the archive, as the Bazel
+#          Central Registry's presubmit runs it
 # ci       one stable check for branch protection, whatever the matrix holds
 name: CI
 
@@ -18,6 +20,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the workspaces on macOS
+        type: boolean
+        default: false
+  # From release.yaml, on the tag being released.
+  workflow_call:
     inputs:
       macos:
         description: Also run the workspaces on macOS
@@ -148,19 +157,51 @@ jobs:
         if: hashFiles(format('{0}/test.sh', matrix.workspace.path)) != ''
         run: ./test.sh
 
-  # A release without making one: release_prep.sh builds this commit's archive
-  # and notes under a tag that never leaves the runner. Then e2e/smoke runs from
-  # the extracted archive, which is what the registry's presubmit does
-  # (.bcr/presubmit.yml): .gitattributes must leave in everything a user's
-  # build, or the smoke test, reads.
+  # A release without making one. check_tag.sh must take exactly the two tag
+  # forms release.yaml publishes. release_prep.sh builds this commit's archive
+  # and notes, as a release candidate and as a release, under tags that never
+  # leave the runner. Then e2e/smoke runs from the extracted archive, which is
+  # what the registry's presubmit does (.bcr/presubmit.yml): .gitattributes
+  # must leave in everything a user's build, or the smoke test, reads.
   release:
     name: release dry run
     runs-on: ubuntu-latest
     env:
-      TAG: v0.0.0-ci
+      TAG: v0.0.0
+      RC_TAG: v0.0.0-rc.1
     steps:
       - uses: actions/checkout@v7
-      - name: release_prep.sh
+      - name: check_tag.sh
+        run: |
+          for tag in v0.1.0 v0.1.0-rc.1 v10.20.30-rc.40; do
+            .github/workflows/check_tag.sh "$tag" || { echo "rejected $tag, a release tag" >&2; exit 1; }
+          done
+          for tag in v0.1 v0.1.0-beta 0.1.0 v0.1.0-rc v0.1.0-rc.1.2 v0.1.0-rc.1-x; do
+            if .github/workflows/check_tag.sh "$tag" 2>/dev/null; then
+              echo "accepted $tag, which isn't a release tag" >&2
+              exit 1
+            fi
+          done
+          echo "accepts vX.Y.Z and vX.Y.Z-rc.N, rejects the rest"
+      - name: release_prep.sh, a release candidate
+        run: |
+          git tag "$RC_TAG"
+          .github/workflows/release_prep.sh "$RC_TAG" >rc_notes.md
+          cat rc_notes.md
+          version="${RC_TAG#v}"
+          grep -qF "release candidate for ${version%%-rc.*}" rc_notes.md || {
+            echo "the notes don't say it's a release candidate" >&2
+            exit 1
+          }
+          grep -qF "bazel_dep(name = \"wilderness_rules_elixir\", version = \"$version\")" rc_notes.md || {
+            echo "the notes lack the bazel_dep line" >&2
+            exit 1
+          }
+          tar -tzf "rules_elixir-$RC_TAG.tar.gz" | grep -qxF "rules_elixir-$version/MODULE.bazel" || {
+            echo "the archive's prefix isn't rules_elixir-$version/" >&2
+            exit 1
+          }
+      - name: release_prep.sh, a release
         run: |
           git tag "$TAG"
           .github/workflows/release_prep.sh "$TAG" >release_notes.md
@@ -181,6 +222,10 @@ jobs:
             echo "the notes lack the bazel_dep line" >&2
             exit 1
           }
+          if grep -qi 'release candidate' release_notes.md; then
+            echo "a release's notes call it a release candidate" >&2
+            exit 1
+          fi
 
           mkdir -p "$RUNNER_TEMP/archive"
           tar -xzf "$archive" -C "$RUNNER_TEMP/archive"

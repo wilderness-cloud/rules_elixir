@@ -2,13 +2,14 @@
 # Builds a release's source archive and prints its release notes.
 #
 # bazel-contrib's reusable release workflow (release.yaml) calls this with the
-# tag being released, e.g. v0.1.0, from a checkout of that tag. It uploads
-# rules_elixir-<tag>.tar.gz and puts what this prints on stdout above the
-# notes GitHub generates. ci.yml's `release` job runs it on every change,
-# under a tag that stays on the runner.
+# tag being released, v0.1.0 or a release candidate's v0.2.0-rc.1, from a
+# checkout of that tag. It uploads rules_elixir-<tag>.tar.gz and puts what
+# this prints on stdout above the notes GitHub generates. ci.yml's `release`
+# job runs it on every change, under tags that stay on the runner.
 set -o errexit -o nounset -o pipefail
 
 TAG=$1
+"$(dirname "$0")/check_tag.sh" "$TAG"
 VERSION="${TAG#v}"
 
 # The prefix GitHub gives its own source archives, so that switching between
@@ -20,6 +21,18 @@ ARCHIVE="rules_elixir-${TAG}.tar.gz"
 # .gitattributes says what the archive leaves out. gzip -n stores no name or
 # timestamp, so the same tag gives the same bytes.
 git archive --format=tar --prefix="${PREFIX}/" "${TAG}" | gzip -n >"${ARCHIVE}"
+
+if [[ "$VERSION" == *-rc.* ]]; then
+  FINAL="${VERSION%%-rc.*}"
+  cat <<EOF
+## Release candidate
+
+This is a release candidate for ${FINAL}, to try before ${FINAL} is released.
+Bazel ranks it below ${FINAL}, and a build gets it only when a \`bazel_dep\`
+names this version. Please report problems with it as issues.
+
+EOF
+fi
 
 cat <<EOF
 ## Using this release

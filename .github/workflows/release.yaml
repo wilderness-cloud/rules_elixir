@@ -1,18 +1,25 @@
 # Cuts a release when a version tag is pushed, then publishes it to the Bazel
-# Central Registry (publish.yaml).
+# Central Registry (publish.yaml). Two tag forms, both published:
 #
+#   vX.Y.Z        a release
+#   vX.Y.Z-rc.N   a release candidate: a GitHub pre-release, never "latest"
+#
+# Jobs, in order:
+#
+#   gate      fails unless the tag is one of those forms (check_tag.sh) and
+#             its commit is on main
+#   ci        the whole of ci.yml on the tag, macOS included
 #   release   bazel-contrib's reusable workflow: tests the root at the tag, runs
 #             release_prep.sh (the archive and the notes), attests the archive
 #             and opens a draft GitHub release with both. A draft, so that the
 #             publish job can still attach its attestations once releases are
 #             immutable.
 #   publish   publish.yaml: the registry entry, as a pull request from the fork
-#   finalize  publishes the draft release, once the registry's pull request is
-#             open
+#   finalize  publishes the draft, once the registry's pull request is open
 #
-# A failed publish leaves the release a draft. Fix the cause, then run
-# publish.yaml by hand for the tag (Actions > Publish to BCR > Run workflow),
-# and publish the draft.
+# A failed publish leaves the release a draft. Fix the cause, run publish.yaml
+# by hand with the tag and this run's ID (Actions > Publish to BCR > Run
+# workflow), then publish the draft.
 name: Release
 
 on:
@@ -26,13 +33,42 @@ permissions:
   contents: write
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The tag and origin/main, to compare them.
+          fetch-depth: 0
+      - name: a release tag, on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          .github/workflows/check_tag.sh "$TAG"
+          commit="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "$TAG is on $commit, which isn't on main. Tag a commit of origin/main." >&2
+            exit 1
+          fi
+
+  ci:
+    needs: gate
+    uses: ./.github/workflows/ci.yml
+    with:
+      macos: true
+    permissions:
+      contents: read
+
   release:
+    needs: ci
     # https://github.com/bazel-contrib/.github/blob/master/.github/workflows/release_ruleset.yaml
     uses: bazel-contrib/.github/.github/workflows/release_ruleset.yaml@v7.7.0
     with:
       release_files: rules_elixir-*.tar.gz
       bazel_test_command: bazel test --config=ci //...
-      prerelease: false
+      prerelease: ${{ contains(github.ref_name, '-rc.') }}
       draft: true
       tag_name: ${{ github.ref_name }}
 
@@ -47,7 +83,17 @@ jobs:
   finalize:
     needs: publish
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        with:
-          tag_name: ${{ github.ref_name }}
+      # As publish-to-bcr's README does. gh finds a draft by its tag too.
+      - name: publish the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" == *-rc.* ]]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false --repo "$GITHUB_REPOSITORY"
+          else
+            gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+          fi
