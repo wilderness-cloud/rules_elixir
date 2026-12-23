@@ -15,23 +15,44 @@ load(":toolchain.bzl", "BEAM_TOOLCHAIN_TYPE", "beam_base_args", "beam_inputs")
 CONFIG_FLAG = str(Label("//elixir/settings:config"))
 ENV_FLAG = str(Label("//elixir/settings:env"))
 HUB_FLAG = str(Label("//elixir/settings:hub"))
+ROOTED_FLAG = str(Label("//elixir/settings:rooted"))
 
-ROOT_FLAGS = [CONFIG_FLAG, ENV_FLAG, HUB_FLAG]
+ROOT_FLAGS = [CONFIG_FLAG, ENV_FLAG, HUB_FLAG, ROOTED_FLAG]
 
 def root_settings(settings, attr, env = None):
-    """The flags a root target (app with config/hub, test, release) sets."""
+    """The settings a root sets for everything under it.
+
+    Its `config` and `hub`, where it has them, and the Mix env it compiles
+    for. elixir_test, elixir_iex, elixir_format_test and elixir_release are
+    always the root of their graph; an app is when built on its own.
+    """
     return {
         CONFIG_FLAG: attr.config if getattr(attr, "config", None) else settings[CONFIG_FLAG],
         ENV_FLAG: env if env else settings[ENV_FLAG],
         HUB_FLAG: attr.hub if getattr(attr, "hub", "") else settings[HUB_FLAG],
+        ROOTED_FLAG: True,
     }
 
-def _app_transition_impl(settings, attr):
+def app_settings(settings, attr):
+    """An app's settings: its root's, or its own when it is the root.
+
+    Mix applies only the root project's config and lock. A path dependency's
+    config/ is never loaded, and its deps resolve against the root's mix.lock.
+    So an app with `config` or `hub` under another root leaves that root's in
+    place, and its whole subgraph with it: were it to set its own, every Hex
+    package it shares with the root would compile twice, once per config or
+    hub, and the root's code path would hold two applications of one name.
+    """
+    if settings[ROOTED_FLAG]:
+        return {flag: settings[flag] for flag in ROOT_FLAGS}
     return root_settings(settings, attr)
 
-# An app with `config = ...` / `hub = ...` is a *root*: its whole dependency
-# graph compiles against that config and resolves shared libraries' Hex deps
-# from that hub (see //elixir/settings).
+def _app_transition_impl(settings, attr):
+    return app_settings(settings, attr)
+
+# An app built on its own is the *root*: its whole dependency graph compiles
+# against its config and resolves path deps' Hex deps from its hub (see
+# //elixir/settings). Under another root it takes that root's.
 app_transition = transition(
     implementation = _app_transition_impl,
     inputs = ROOT_FLAGS,
@@ -276,9 +297,13 @@ _COMMON_ATTRS = {
     "included_applications": attr.string_list(),
     "config": attr.label(
         providers = [ElixirConfigInfo],
-        doc = "Compile-time config. Makes this app a root: its whole graph compiles against it.",
+        doc = "Compile-time config, for the whole graph when this app is the root (built on its own). " +
+              "Under another root (a test, a release, an app using it as a path dep) that root's applies, as under Mix.",
     ),
-    "hub": attr.string(doc = "The mix.lock hub shared libraries (@elixir_deps) resolve against. Makes this app a root."),
+    "hub": attr.string(
+        doc = "The mix.lock hub that @elixir_deps labels resolve against when this app is the root. " +
+              "Under another root that root's applies.",
+    ),
     "warnings_as_errors": attr.bool(default = False),
     "strict_deps": attr.bool(
         default = True,

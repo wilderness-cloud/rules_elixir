@@ -6,7 +6,10 @@ defmodule Storefront.MixProject do
       app: :storefront,
       version: "0.1.0",
       elixir: "~> 1.18",
-      deps: [{:catalog, path: "../catalog"}]
+      deps: [
+        {:catalog, path: "../catalog"},
+        {:jason, "~> 1.4"}
+      ]
     ]
   end
 

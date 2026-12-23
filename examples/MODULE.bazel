@@ -48,6 +48,14 @@ elixir.lock(
     lockfile = "//path_deps/storefront:mix.lock",
     mix_exs = "//path_deps/storefront:mix.exs",
 )
+
+# storefront's path dep, which is tested on its own too. Its lock applies only
+# then: inside storefront, storefront_deps does, as under Mix.
+elixir.lock(
+    name = "catalog_deps",
+    lockfile = "//path_deps/catalog:mix.lock",
+    mix_exs = "//path_deps/catalog:mix.exs",
+)
 elixir.lock(
     name = "nifs_deps",
     lockfile = "//nifs:mix.lock",
@@ -61,11 +69,9 @@ elixir.override(
     lock = "nifs_deps",
     native = "source",
 )
-
-# elixir_deps: lock-agnostic labels for shared libraries (path_deps/catalog).
 use_repo(
     elixir,
-    "elixir_deps",
+    "catalog_deps",
     "elixir_toolchains",
     "inventory_deps",
     "nifs_deps",

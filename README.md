@@ -63,6 +63,25 @@ mix_project(
 The rules it calls are public too (see API), for projects that don't follow
 Mix's layout. [`examples/`](examples) uses them one by one.
 
+### Path dependencies
+
+A project can take another in the repository as a path dependency
+(`{:bus, path: "../../packages/bus"}`). That one can have a `mix.lock`,
+an `elixir.lock` and a `mix_project()` of its own, and be built and tested on
+its own. The project Bazel builds, like the one `mix` runs in, is the *root*:
+a test, a release, an iex target, a format test, or an app built on its own.
+Only the root's config and lock apply, as under Mix:
+
+- Inside the root, the path dependency compiles against the root's config.
+  Its own `config/` plays no part.
+- Its Hex deps are the root's lock's packages: one `phoenix_pubsub` in the
+  graph, not one per lock.
+- Built or tested on its own, it is the root, with its own config and lock.
+
+`mix_project()` gives every target it declares `hub = <its lock's hub>` (and
+`config` when there is one), so none of this needs setting by hand.
+[`examples/path_deps`](examples/path_deps) has both sides.
+
 If you also run Mix in the same tree, keep its output out of Bazel's view with
 a `REPO.bazel`:
 
@@ -120,9 +139,9 @@ wrote it.
 |---|---|
 | `elixir.toolchain` | Prebuilt OTP (builds.hex.pm on Linux, erlef/otp_builds on macOS 15+) and precompiled Elixir, pinned and relocatable. Registers two toolchain types: `toolchain_type` (compiles, resolved against the exec platform) and `runtime_toolchain_type` (the OTP a release ships, resolved against the target, so arm64 releases build on amd64) |
 | `elixir.lock` | A `mix.lock` → `@<name>` hub of Hex/git package repos, BUILD files generated from each package's mix.exs/rebar.config |
-| `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_project()`, the project's config, app, test, format, lock, iex and (on request) release targets from mix.exs and .formatter.exs; and `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, for hand-written targets |
+| `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_project()`, the project's config, app, test, format, lock, iex and (on request) release targets from mix.exs and .formatter.exs, each with `hub = "<name>"`; and `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, for hand-written targets. Hex deps are `@elixir_deps//<name>:<pkg>`: the root's lock's package, this lock's when the root sets no `hub` |
 | `elixir.override` | Per-package: `native` (`"precompiled"`, `"source"` or `"skip"`), `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps` |
-| `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs`. `dep_env` compiles it as Mix compiles a dependency: `Mix.env()` is `:prod` (or the dep's `env:`) under the project's config. Generated Hex and git packages set it; a path dep's BUILD file can |
+| `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs`. `config` and `hub` apply when it is the root (built on its own); under another root, that root's do. `dep_env` compiles it as Mix compiles a dependency: `Mix.env()` is `:prod` (or the dep's `env:`) under the project's config. Generated Hex and git packages set it; a path dep's BUILD file can |
 | `elixir_config` | `config/*.exs` as compile-time config |
 | `elixir_test` | ExUnit as a Bazel test (JUnit XML, sharding, `--test_filter`, services, Ecto setup); `bazel coverage` writes LCOV (cover-compiled from debug info, `test_coverage[:ignore_modules]` honoured) |
 | `elixir_run_test` | `mix run [--no-start] -e '…'` as a test, e.g. an architecture check from a precommit alias |
@@ -132,8 +151,8 @@ wrote it.
 | `test_service` | A process started per test (free or fixed ports, readiness, exported env) |
 | `elixir_release` | `mix release`'s output, assembled with Mix.Release's public functions |
 | `@rules_elixir//phoenix:defs.bzl` | `phoenix_assets` (esbuild/tailwind), `phoenix_digest` (phx.digest) |
-| `@elixir_deps//:<pkg>` | Lock-agnostic alias for shared libraries (resolves against the root's `hub`) |
-| `//elixir/settings:{env,config,hub}` | Mix env, compile-time config, active lock (set by root targets' transitions) |
+| `@elixir_deps//:<pkg>` | Lock-agnostic alias for hand-written shared libraries: the root's `hub`'s package, or the first lock (by name) that has it when the root sets none. `@elixir_deps//<hub>:<pkg>`, which `mix.bzl` uses, falls back to `<hub>`'s own |
+| `//elixir/settings:{env,config,hub}` | Mix env, compile-time config, active lock: set by the root's transition, kept by everything under it |
 
 ## Design
 
@@ -141,8 +160,11 @@ wrote it.
   protocols across an app in one pass, so per-module actions would re-expand
   the same macros in every action.
 - **Config is a configuration.** Mix compiles deps inside the root project's
-  config. A root target (`config = …`) transitions its graph, giving one
-  configuration per app, as each Mix project gets one `_build`.
+  config. The root target (the outermost test, release, iex, format test or
+  app) transitions its graph to its config, lock and Mix env, giving one
+  configuration per root, as each Mix project gets one `_build`. Apps under
+  it keep the root's, so a path dependency's own config or lock never forks
+  the graph.
 - **Mix as a library, never as a build tool.** Mix's modules are used as
   libraries: `Config.Reader`, `Mix.Project` state for compile-time callers,
   the custom-compiler protocol (`after_compiler`), and `Mix.Release`'s

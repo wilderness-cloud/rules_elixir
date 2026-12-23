@@ -1,14 +1,21 @@
-load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_setting", "string_flag")
 load("//elixir/private:config.bzl", "elixir_config")
 
 package(default_visibility = ["//visibility:public"])
 
-# All three flags are `scope = "target"`: an exec transition puts them back to
-# their defaults. Nothing built for the exec platform reads them (Elixir is
+# All four settings are `scope = "target"`: an exec transition puts them back
+# to their defaults. Nothing built for the exec platform reads them (Elixir is
 # only ever compiled in the target configuration), and leaving them set there
 # would fork the exec configuration per root app: the toolchain's driver
 # (beam_driver, cfg = "exec") would compile once per app instead of once.
 # skylib's flags default to "universal" before 1.9.2, so say it.
+#
+# The root is the outermost BEAM target of a build, as the root project is
+# the one Mix runs in: an elixir_test, elixir_run_test, elixir_iex,
+# elixir_format_test or elixir_release, or an elixir_app built on its own. Its
+# env, config and hub apply to everything under it. An app under a root keeps
+# the root's, whatever `config` and `hub` it has itself: Mix never loads a
+# dependency's config or reads a dependency's lock.
 
 # The Mix environment every BEAM action compiles for. Mirrors MIX_ENV: tests
 # transition to "test", releases to "prod", `bazel run` dev targets to "dev".
@@ -25,10 +32,11 @@ string_flag(
 
 # The compile-time application config in effect. Mix compiles every dep inside
 # the *root* project's config (config :phoenix, :json_library, ... is read at
-# compile time by the dep). An application target with `config = ...` sets this
-# flag through an incoming transition, so its whole dependency graph is
-# compiled against that config — one configuration per root app, exactly like
-# one _build per Mix project. Unset, deps compile against no config.
+# compile time by the dep). A root with `config = ...` sets this flag through
+# an incoming transition, so its whole dependency graph is compiled against
+# that config — one configuration per root, exactly like one _build per Mix
+# project. A root without one compiles everything against no config, even a
+# path dep that has a config/ of its own.
 label_flag(
     name = "config",
     build_setting_default = ":no_config",
@@ -39,14 +47,24 @@ elixir_config(name = "no_config")
 
 # The dependency hub (mix.lock) in effect. Mix resolves a *path* dependency's
 # Hex deps against the root project's lock, not the path dep's own: inside
-# apps/shop, packages/bus gets the shop's phoenix_pubsub. Shared
-# first-party libraries depend on @elixir_deps//:<pkg>, an alias that selects
-# on this flag; a root (elixir_app/elixir_test/elixir_release with `hub = ...`)
-# sets it through its transition. Unset, @elixir_deps picks the first hub (by
-# name) that has the package, so a library still builds on its own.
+# apps/shop, packages/bus gets the shop's phoenix_pubsub. A hub's mix.bzl
+# gives first-party apps @elixir_deps//<hub>:<pkg>, an alias that selects on
+# this flag: the package of the hub it names, or <hub>'s own while it is
+# unset. A root with `hub = ...` sets it through its transition (mix_project
+# gives every target it declares its own hub). Hand-written libraries can
+# depend on @elixir_deps//:<pkg>, which falls back to the first hub (by name)
+# that has the package while it is unset.
 string_flag(
     name = "hub",
     build_setting_default = "",
+    scope = "target",
+)
+
+# Whether a root has set env, config and hub for this part of the graph.
+# Internal: only the rules' transitions set it (see //elixir/private:beam_app.bzl).
+bool_setting(
+    name = "rooted",
+    build_setting_default = False,
     scope = "target",
 )
 

@@ -5,6 +5,7 @@ load(":lock_test.bzl", "lock_test_suite")
 load(":mix_project_test.bzl", "mix_project_test_suite")
 load(":native_test.bzl", "native_test_suite")
 load(":platforms_test.bzl", "platforms_test_suite")
+load(":root_test.bzl", "root_test_suite")
 
 lock_test_suite(name = "lock_tests")
 
@@ -13,3 +14,5 @@ mix_project_test_suite(name = "mix_project_tests")
 native_test_suite(name = "native_tests")
 
 platforms_test_suite(name = "platforms_tests")
+
+root_test_suite(name = "root_tests")

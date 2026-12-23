@@ -25,6 +25,13 @@ compilers from mix.exs. The format test gets .formatter.exs's inputs and
 import_deps, and loads every dependency when it has plugins, as `mix format`
 does.
 
+Every target here that can be a root (the app, test, format, iex and release)
+gets `config` (when there is one) and `hub = <this lock's hub>`, so each
+compiles its graph as Mix in this directory would: path deps' Hex deps from
+this mix.lock, and this project's config. When the app is another project's
+path dependency, the other project's root sets both instead, and this
+project's config/ and mix.lock play no part, as under Mix.
+
 It is a macro (not a symbolic one): it globs the project's directories by
 Mix's conventions, and Bazel allows glob() only in a BUILD file or a legacy
 macro.
@@ -75,6 +82,7 @@ def mix_project(
         _graph,
         _path_deps,
         _mix_exs,
+        _hub,
         name = None,
         exclude = [],
         test = True,
@@ -93,6 +101,7 @@ def mix_project(
         _graph: the hub's lock graph, for the lock test.
         _path_deps: mix.exs of every path dependency, for the lock test.
         _mix_exs: the hub's mix.exs; the macro must be called in its package.
+        _hub: the hub's name, every root target's default `hub`.
         name: the app target's name. Defaults to the app's name in mix.exs.
         exclude: glob patterns no target may pick up: what Mix tasks write into
             the source tree, such as priv/static/assets/** from `mix assets.deploy`.
@@ -123,7 +132,9 @@ def mix_project(
             runtime = runtime[0] if runtime else None,
         )
         config = ":config"
-    with_config = {"config": config} if config else {}
+
+    # What each root target compiles its graph against (see the docstring).
+    root_attrs = {"config": config, "hub": _hub} if config else {"hub": _hub}
 
     compilers = {env: _project[env]["compilers"] for env in _ENVS}
     attrs = dict(
@@ -151,7 +162,7 @@ def mix_project(
         capture_build_path = any([compilers[env] for env in _ENVS]),
         deps = _each_env(_deps),
         build_deps = _each_env(_build_deps),
-        **with_config
+        **root_attrs
     )
     attrs.update(kwargs)
     elixir_app(**attrs)
@@ -168,7 +179,7 @@ def mix_project(
             data = _glob([_under(p, "**") for p in test_paths], exclude + helpers + ["**/*_test.exs"]),
             app = ":" + app,
             mix_exs = "mix.exs",
-            **with_config
+            **root_attrs
         )
         attrs.update(test_attrs)
         elixir_test(**attrs)
@@ -183,7 +194,7 @@ def mix_project(
             # runs in) before it runs plugins.
             deps = (_deps["dev"] + _build_deps["dev"]) if _formatter.plugins else [],
             mix_exs = "mix.exs",
-            **with_config
+            **root_attrs
         )
         attrs.update(format_attrs)
         elixir_format_test(**attrs)
@@ -204,12 +215,12 @@ def mix_project(
     if iex_attrs != None:
         # Manual: `bazel build //...` would otherwise build the whole project
         # for dev too. `bazel run //:iex` builds it when asked.
-        attrs = dict(name = "iex", app = ":" + app, mix_exs = "mix.exs", tags = ["manual"], **with_config)
+        attrs = dict(name = "iex", app = ":" + app, mix_exs = "mix.exs", tags = ["manual"], **root_attrs)
         attrs.update(iex_attrs)
         elixir_iex(**attrs)
 
     release_attrs = _options(release, "release")
     if release_attrs != None:
-        attrs = dict(name = "release", app = ":" + app, mix_exs = "mix.exs", **with_config)
+        attrs = dict(name = "release", app = ":" + app, mix_exs = "mix.exs", **root_attrs)
         attrs.update(release_attrs)
         elixir_release(**attrs)
