@@ -9,9 +9,19 @@
 # And first, from analysis alone: the rules_elixir driver compiles once for
 # the whole workspace, though its apps build for prod (release), test (tests,
 # format) and dev (iex). Under the test build, Hex packages compile in :prod,
-# as Mix compiles dependencies, and the project's own app in test.
+# as Mix compiles dependencies, and the project's own app in test. And
+# mix_project's format and lock tests are small.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+# BUILD.bazel sets the suite's size (medium), not format's or lock's.
+small="$(bazel query --config=ci 'attr(size, "^small$", //:format + //:lock + //:test)' 2>/dev/null | sort)"
+if [[ "$small" != $'//:format\n//:lock' ]]; then
+  echo "$small" >&2
+  echo "FAIL: the small tests are not exactly //:format and //:lock" >&2
+  exit 1
+fi
+echo "ok    format and lock are small by default"
 
 # //:iex is tagged manual, so named: it is the dev build.
 aquery="$(bazel aquery --config=ci 'mnemonic("ElixirDriver", deps(//... + //:iex))' 2>/dev/null)"

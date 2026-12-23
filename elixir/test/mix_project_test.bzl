@@ -1,7 +1,12 @@
-"""Unit tests for mix.exs → mix.bzl (//elixir/private:mix_project.bzl)."""
+"""Unit tests for mix.exs → mix.bzl, and for mix_project()'s attributes.
+
+//elixir/private:mix_project.bzl renders mix.bzl; //elixir/private:project.bzl
+merges each target's dict with the attributes mix_project() defaults to.
+"""
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//elixir/private:mix_project.bzl", "path_dep_package", "render_deps_hub", "render_mix_bzl")
+load("//elixir/private:project.bzl", "merge_attrs")
 
 def _path_dep_package_test(ctx):
     env = unittest.begin(ctx)
@@ -131,6 +136,54 @@ def _render_deps_hub_test(ctx):
 
 render_deps_hub_test = unittest.make(_render_deps_hub_test)
 
+# What mix_project() gives a test: test/ without its tests and helper as data.
+_TEST_DEFAULTS = {
+    "name": "test",
+    "srcs": ["test/shop_test.exs"],
+    "data": ["test/fixtures/order.json", "test/support/factory.exs"],
+    "app": ":shop",
+}
+
+def _merge_attrs_test(ctx):
+    env = unittest.begin(ctx)
+
+    # A key replaces the default's value; the rest stay.
+    merged = merge_attrs(_TEST_DEFAULTS, {"data": ["Dockerfile"], "size": "medium"}, "test")
+    asserts.equals(env, ["Dockerfile"], merged["data"])
+    asserts.equals(env, "medium", merged["size"])
+    asserts.equals(env, ["test/shop_test.exs"], merged["srcs"])
+    asserts.equals(env, ":shop", merged["app"])
+
+    # extra_data adds to the default, in order. An entry the default already
+    # has isn't listed twice, which Bazel would reject.
+    merged = merge_attrs(_TEST_DEFAULTS, {"extra_data": ["Dockerfile", "test/fixtures/order.json", "//k8s:manifests"]}, "test")
+    asserts.equals(env, ["test/fixtures/order.json", "test/support/factory.exs", "Dockerfile", "//k8s:manifests"], merged["data"])
+    asserts.false(env, "extra_data" in merged, str(merged))
+
+    # extra_srcs likewise; extra_deps, with no default, is the list itself.
+    merged = merge_attrs(_TEST_DEFAULTS, {"extra_srcs": ["features/steps_test.exs"], "extra_deps": [":fakes"]}, "test")
+    asserts.equals(env, ["test/shop_test.exs", "features/steps_test.exs"], merged["srcs"])
+    asserts.equals(env, [":fakes"], merged["deps"])
+    asserts.false(env, "extra_srcs" in merged or "extra_deps" in merged, str(merged))
+
+    # Both: extra_data adds to the caller's data, not the default's.
+    merged = merge_attrs(_TEST_DEFAULTS, {"data": ["a.json"], "extra_data": ["b.json"]}, "test")
+    asserts.equals(env, ["a.json", "b.json"], merged["data"])
+
+    # Other extra_ names are attributes of their own (elixir_app's
+    # extra_applications and extra_priv) and pass through as they are.
+    merged = merge_attrs(
+        {"name": "shop", "priv": ["priv/repo/seeds.exs"]},
+        {"extra_applications": ["crypto"], "extra_priv": {":static": "static"}},
+        "the app",
+    )
+    asserts.equals(env, ["crypto"], merged["extra_applications"])
+    asserts.equals(env, {":static": "static"}, merged["extra_priv"])
+    asserts.equals(env, ["priv/repo/seeds.exs"], merged["priv"])
+    return unittest.end(env)
+
+merge_attrs_test = unittest.make(_merge_attrs_test)
+
 def mix_project_test_suite(name):
     unittest.suite(
         name,
@@ -138,4 +191,5 @@ def mix_project_test_suite(name):
         render_mix_bzl_test,
         render_formatter_test,
         render_deps_hub_test,
+        merge_attrs_test,
     )
