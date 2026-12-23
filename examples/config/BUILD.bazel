@@ -2,6 +2,8 @@
 # graph against config/config.exs for its Mix env, so `flags` is compiled once
 # for the test (MIX_ENV=test) and once for :prod_greeting (MIX_ENV=prod).
 # config/runtime.exs is read when the system starts, as `mix test` reads it.
+# `config :logger` (config/test.exs) applies once the app starts: Logger then
+# starts again with it, as under `mix app.start`.
 
 load(
     "@rules_elixir//elixir:defs.bzl",
@@ -53,4 +55,16 @@ elixir_run_test(
     """,
     mix_env = "prod",
     mix_exs = "mix.exs",
+)
+
+# `MIX_ENV=test mix run -e '...'`: starting the app applies config :logger.
+# Without `start`, as under `mix run --no-start`, Logger keeps its defaults.
+elixir_run_test(
+    name = "logger_level",
+    size = "small",
+    app = ":flags",
+    config = ":config",
+    expr = ":warning = Logger.level()",
+    mix_exs = "mix.exs",
+    start = True,
 )

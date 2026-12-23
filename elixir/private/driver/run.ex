@@ -9,7 +9,10 @@ defmodule RulesElixir.Run do
   and Mix.raise/1 behave as under a Mix alias), compile-time config for the
   target's env, then config/runtime.exs when given (as `mix run` loads it),
   every application loaded — so `:application.get_key/2` and
-  `Application.spec/2` answer — and the app started when asked.
+  `Application.spec/2` answer — and the app started when asked. Starting it
+  stops Logger first, as `mix app.start` does, so that Logger starts again
+  as its dependency with `config :logger` applied. Without `start`, Logger
+  keeps the defaults it booted with, as under `mix run --no-start`.
   """
 
   import RulesElixir.Driver
@@ -48,6 +51,7 @@ defmodule RulesElixir.Run do
 
     if spec["start"] do
       app = String.to_atom(spec["app"])
+      stop_logger()
 
       case Application.ensure_all_started(app) do
         {:ok, _} -> :ok

@@ -18,6 +18,10 @@ build, test and release. Protocols are consolidated over the test closure
 (what `mix test` does), services are started per test run, Ecto repos are
 created and migrated before the app boots (the `ecto.create`/`ecto.migrate`
 half of the conventional `test` alias), and results are reported as JUnit XML.
+As `mix app.start` does, Logger is stopped before the repos and the app start,
+and starts again as their dependency, so `config :logger` (the level,
+`:default_handler`, `:default_formatter`) applies. Under `no_start` it keeps
+the defaults the VM booted it with, as under `mix test --no-start`.
 
 `bazel coverage` works like `mix test --cover`: the modules of every app the
 --instrumentation_filter selects are cover-compiled from their debug info
@@ -327,7 +331,7 @@ elixir_test = rule(
         "srcs": attr.label_list(allow_files = [".exs"], doc = "Test files (*_test.exs)."),
         "test_helper": attr.label(allow_single_file = [".exs"]),
         "ecto_repos": attr.string_list(doc = "Repos to storage_up + migrate before the app starts."),
-        "no_start": attr.bool(default = False, doc = "Do not start the app (mix test --no-start)."),
+        "no_start": attr.bool(default = False, doc = "Do not start the app (mix test --no-start). `config :logger` then doesn't apply, as under Mix."),
         "allow_empty": attr.bool(default = False),
         "_kind": attr.string(default = "elixir_test"),
         # `bazel coverage`: Bazel runs this over the LCOV the runner writes to
@@ -351,7 +355,7 @@ elixir_run_test = rule(
     doc = "Evaluates `expr` with `app` loaded (not started); passes unless it raises.",
     attrs = _COMMON_TEST_ATTRS | {
         "expr": attr.string(mandatory = True, doc = "Elixir expression, as given to `mix run -e`."),
-        "start": attr.bool(default = False, doc = "Start the app first (`mix run -e` without --no-start)."),
+        "start": attr.bool(default = False, doc = "Start the app first (`mix run -e` without --no-start). Only then does `config :logger` apply, as under Mix."),
         "mix_env": attr.string(
             default = "test",
             values = ["dev", "test", "prod"],
@@ -373,7 +377,7 @@ The app is compiled for `mix_env` (dev by default) against its config,
 config/runtime.exs is loaded, and the app is started before the prompt.
 Useful to poke at exactly what CI built and tested.""",
     attrs = _COMMON_TEST_ATTRS | {
-        "start": attr.bool(default = True, doc = "Start the app (`iex -S mix`); False is `iex -S mix run --no-start`."),
+        "start": attr.bool(default = True, doc = "Start the app (`iex -S mix`); False is `iex -S mix run --no-start`, where `config :logger` doesn't apply."),
         "mix_env": attr.string(default = "dev", values = ["dev", "test", "prod"]),
         "_kind": attr.string(default = "elixir_iex"),
     },
