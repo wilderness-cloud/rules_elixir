@@ -9,6 +9,9 @@
 #   3. a build fetches the precompiled NIFs of the platform it targets and no
 #      other's: lazy_html's and ex_secp256k1's for linux_arm64, which then
 #      compile in without the network.
+#   4. on macOS, the actions running the Makefiles of 2. use Xcode's clang
+#      (apple_support's toolchain) and carry its Xcode environment and Mac
+#      requirement. `bazel test` has already loaded the NIFs they built.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -70,6 +73,21 @@ if [[ "$(uname -s)" == "Linux" ]]; then
       file -L "$f" | grep -q 'ARM aarch64' || { file -L "$f" >&2; echo "FAIL: $f is not arm64" >&2; exit 1; }
     done
     echo "ok    $app: its Makefile's NIF cross-built for arm64 ($(basename $nifs))"
+  done
+fi
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  log="$base/aquery.log" # cleanup removes $base
+  for app in argon2_elixir exqlite; do
+    if ! action="$(bazel aquery --config=ci "mnemonic('ElixirNifMake', deps(@nifs_deps//:$app))" 2>"$log")"; then
+      cat "$log" >&2
+      echo "FAIL: aquery for $app's Makefile action failed" >&2
+      exit 1
+    fi
+    for want in wrapped_clang XCODE_VERSION_OVERRIDE APPLE_SDK_PLATFORM requires-darwin; do
+      grep -qF "$want" <<<"$action" || { echo "$action" >&2; echo "FAIL: $app's Makefile action has no $want" >&2; exit 1; }
+    done
+    echo "ok    $app: its Makefile runs with Xcode's clang, in Xcode's environment"
   done
 fi
 
