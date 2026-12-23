@@ -37,6 +37,14 @@ A maintainer sets these up once:
 6. A registry maintainer reviews the first version of a new module by hand.
    Later versions can be approved by a maintainer listed in
    `metadata.template.json`, by marking the pull request ready for review.
+7. Last, the repository variable `PUBLISH_TO_BCR` is set to `true` (Settings >
+   Secrets and variables > Actions > Variables). Until then `release.yaml`
+   skips the publish job and publishes the GitHub release straight away, so a
+   release is GitHub-only, used with the `archive_override` its notes give.
+   Such a release can never go to the registry: its attestations would have to
+   be added to a release that is already published, which an immutable
+   release refuses. 0.1.0 is one; the next release is the first on the
+   registry.
 
 ## Attestations
 

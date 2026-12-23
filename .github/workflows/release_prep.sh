@@ -21,6 +21,8 @@ ARCHIVE="rules_elixir-${TAG}.tar.gz"
 # .gitattributes says what the archive leaves out. gzip -n stores no name or
 # timestamp, so the same tag gives the same bytes.
 git archive --format=tar --prefix="${PREFIX}/" "${TAG}" | gzip -n >"${ARCHIVE}"
+INTEGRITY="sha256-$(openssl dgst -sha256 -binary "${ARCHIVE}" | openssl base64 -A)"
+URL="https://github.com/wilderness-cloud/rules_elixir/releases/download/${TAG}/${ARCHIVE}"
 
 if [[ "$VERSION" == *-rc.* ]]; then
   FINAL="${VERSION%%-rc.*}"
@@ -37,17 +39,28 @@ fi
 cat <<EOF
 ## Using this release
 
-Add to your \`MODULE.bazel\`:
+If this version is on the
+[Bazel Central Registry](https://registry.bazel.build/modules/wilderness_rules_elixir),
+add to your \`MODULE.bazel\`:
 
 \`\`\`starlark
 bazel_dep(name = "wilderness_rules_elixir", version = "${VERSION}")
 \`\`\`
 
-For shorter labels (\`@rules_elixir//elixir:defs.bzl\`), name the repository:
+Otherwise, take it straight from this release:
 
 \`\`\`starlark
-bazel_dep(name = "wilderness_rules_elixir", version = "${VERSION}", repo_name = "rules_elixir")
+bazel_dep(name = "wilderness_rules_elixir")
+archive_override(
+    module_name = "wilderness_rules_elixir",
+    urls = ["${URL}"],
+    strip_prefix = "${PREFIX}",
+    integrity = "${INTEGRITY}",
+)
 \`\`\`
+
+For shorter labels (\`@rules_elixir//elixir:defs.bzl\`), name the repository
+with \`repo_name = "rules_elixir"\` on the \`bazel_dep\`.
 
 Then follow the [quick start](https://github.com/wilderness-cloud/rules_elixir/blob/${TAG}/README.md#quick-start).
 EOF
