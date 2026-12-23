@@ -48,8 +48,9 @@ release, as `_build/prod/rel/hello/bin/hello start` would.
 `mix_project` reads what it needs from mix.exs when the lock's repository is
 fetched: the app's name, version and `application/0`, its `elixirc_paths` per
 Mix env, its dependencies and custom Mix compilers. It also reads
-`.formatter.exs`, and adds a `format` test when there is one. Pass a target's
-attributes as a dict to change it, or `False` to leave it out:
+`.formatter.exs`, and adds a `format` test and a `format_fix` target when
+there is one (see [Formatting](#formatting)). Pass a target's attributes as a
+dict to change it, or `False` to leave it out:
 
 ```starlark
 mix_project(
@@ -105,6 +106,59 @@ a `REPO.bazel`:
 ignore_directories(["_build", "deps"])
 ```
 
+### Formatting
+
+A project with a `.formatter.exs` gets two targets from `mix_project()`, on
+the same formatter: Mix's own, with `import_deps` read from the Hex package
+repos, plugins (such as `Phoenix.LiveView.HTMLFormatter`) built by Bazel, and
+the project's config loaded first. Neither needs `mix deps.get`.
+
+- `format` is `mix format --check-formatted` as a test. A failure shows Mix's
+  diff and names the fix target.
+- `format_fix` is `mix format`: `bazel run //apps/shop:format_fix`. It formats
+  the files `format` checks, writes each at its place in the workspace, prints
+  the ones it changed and exits 0. It is tagged manual, so `bazel build //...`
+  skips it.
+
+Both take their files from `.formatter.exs`'s `:inputs` (with `:excludes` and
+`:subdirectories`), which `mix_project()` turns into a glob. Bazel globs again
+whenever a directory's listing changes, so a new file is checked and fixed on
+the next run, with no BUILD change. Files under `exclude` are in neither.
+
+#### Every project at once
+
+aspect_rules_lint's `format_multirun` can't run Elixir's formatter, as of
+2.9.1 and 3.0.0. It takes one formatter per language from a fixed list
+without Elixir, rejects any other attribute, and passes each formatter the
+files it finds by extension. `format_fix` instead formats the files its own
+`.formatter.exs` lists. A [rules_multirun](https://registry.bazel.build/modules/rules_multirun)
+target at the root runs every project's fix in one command:
+
+```starlark
+# MODULE.bazel
+bazel_dep(name = "rules_multirun", version = "0.14.0")
+```
+
+```starlark
+# BUILD.bazel
+load("@rules_multirun//:defs.bzl", "multirun")
+
+multirun(
+    name = "format",
+    commands = [
+        "//apps/admin:format_fix",
+        "//apps/shop:format_fix",
+        "//packages/bus:format_fix",
+    ],
+)
+```
+
+`bazel run //:format` then formats every project, one after another, which is
+multirun's default. Running them in parallel (`jobs = 0`) is safe only when no
+two projects' inputs overlap. `bazel query 'kind(elixir_format_fix, //...)'`
+lists the targets to put in `commands`. Keep the other languages'
+`format_multirun` as its own target.
+
 ## Bazel version
 
 rules_elixir needs **Bazel 9.3.0 or later** (`bazel_compatibility` in
@@ -146,7 +200,7 @@ wrote it.
 | Workspace | What it proves |
 |---|---|
 | [`e2e/smoke`](e2e/smoke) | The quick start above, verbatim |
-| [`e2e/phoenix`](e2e/phoenix) | Stock `mix phx.new --database sqlite3` (1.8): tests, format and lock checks, esbuild/Tailwind/daisyUI assets, `phx.digest`, a release that boots and serves them, an arm64 cross-build with exqlite's precompiled arm64 NIF |
+| [`e2e/phoenix`](e2e/phoenix) | Stock `mix phx.new --database sqlite3` (1.8): tests, format and lock checks, `format_fix` restoring a scrambled HEEx template and router, esbuild/Tailwind/daisyUI assets, `phx.digest`, a release that boots and serves them, an arm64 cross-build with exqlite's precompiled arm64 NIF |
 | [`e2e/ash`](e2e/ash) | `mix igniter.new --install ash,ash_postgres` with a generated resource and migrations, tested against a Postgres that each test run starts on a port of its own (`test_service`) |
 
 ## API
@@ -155,13 +209,14 @@ wrote it.
 |---|---|
 | `elixir.toolchain` | Prebuilt OTP (builds.hex.pm on Linux, erlef/otp_builds on macOS 15+) and precompiled Elixir, pinned and relocatable. Registers two toolchain types: `toolchain_type` (compiles, resolved against the exec platform) and `runtime_toolchain_type` (the OTP a release ships, resolved against the target, so arm64 releases build on amd64) |
 | `elixir.lock` | A `mix.lock` → `@<name>` hub of Hex/git package repos, BUILD files generated from each package's mix.exs/rebar.config |
-| `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_project()`, the project's config, app, test, format, lock, iex and (on request) release targets from mix.exs and .formatter.exs, each with `hub = "<name>"`; and `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, for hand-written targets. Hex deps are `@elixir_deps//<name>:<pkg>`: the root's lock's package, this lock's when the root sets no `hub` |
+| `@<name>//:mix.bzl` | With `elixir.lock(mix_exs = …)`: `mix_project()`, the project's config, app, test, format, format_fix, lock, iex and (on request) release targets from mix.exs and .formatter.exs, each with `hub = "<name>"`; and `mix_deps()` and `mix_build_deps()`, the deps mix.exs declares per Mix env, for hand-written targets. Hex deps are `@elixir_deps//<name>:<pkg>`: the root's lock's package, this lock's when the root sets no `hub` |
 | `elixir.override` | Per-package: `native` (`"precompiled"`, `"source"` or `"skip"`), `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps` |
 | `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs`. `config` and `hub` apply when it is the root (built on its own); under another root, that root's do. `dep_env` compiles it as Mix compiles a dependency: `Mix.env()` is `:prod` (or the dep's `env:`) under the project's config. Generated Hex and git packages set it; a path dep's BUILD file can |
 | `elixir_config` | `config/*.exs` as compile-time config |
 | `elixir_test` | ExUnit as a Bazel test (JUnit XML, sharding, `--test_filter`, services, Ecto setup); `bazel coverage` writes LCOV (cover-compiled from debug info, `test_coverage[:ignore_modules]` honoured) |
 | `elixir_run_test` | `mix run [--no-start] -e '…'` as a test, e.g. an architecture check from a precommit alias |
 | `elixir_format_test` | `mix format --check-formatted` via `Mix.Tasks.Format.formatter_for_file/2` (`import_deps` from Hex package repos, plugins from Bazel-built apps) |
+| `elixir_format_fix` | `bazel run` → `mix format`: the same attributes and formatter as `elixir_format_test`, writing the files it checks back into the workspace |
 | `mix_lock_test` | `mix deps.unlock --unused` as a check, over the hub's `:graph` with Mix's converge semantics |
 | `elixir_iex` | `bazel run` → `iex -S mix` on the Bazel-built closure |
 | `test_service` | A process started per test (free or fixed ports, readiness, exported env) |
@@ -213,19 +268,21 @@ wrote it.
 CI runs `bazel test //...` in each workspace: this one (Starlark unit tests
 under [`elixir/test`](elixir/test)), `examples/` and every `e2e/*`. A
 workspace's `test.sh`, if it has one, runs next, for what a test target can't
-check from inside the sandbox: booting a release, coverage reports and
-cross-builds. Linux runs on every change. macOS runs on a branch whose name
-contains `macos`, or on request from the Actions tab. The root and `e2e/smoke`
-also run on the minimum Bazel, 9.3.0.
+check from inside the sandbox: booting a release, coverage reports,
+cross-builds and `bazel run //:format_fix` writing into the tree. Linux runs
+on every change. macOS runs on a branch whose name contains `macos`, or on
+request from the Actions tab. The root and `e2e/smoke` also run on the
+minimum Bazel, 9.3.0.
 
 `tests/driver/run.sh` exercises the driver (the Elixir program behind every
 action and test) without Bazel, in under 30s. It compiles the driver with
-`--warnings-as-errors`, then runs compile, test, run, format, lock and the IEx
-entry against a fixture app from fake sandbox execroots, plus the script behind
-`mix.bzl`. Each command is
+`--warnings-as-errors`, then runs compile, test, run, format, format_fix, lock
+and the IEx entry against a fixture app from fake sandbox execroots, plus the
+script behind `mix.bzl`. Each command is
 checked for both outcomes: it passes on good input, and fails on the input it
 exists to catch (drift, a failing test, an unformatted file, an orphaned lock
-entry). It also checks that output is byte-identical across sandboxes, and that
+entry). format_fix is checked to rewrite the workspace's copy of a file, not
+the runfiles', and to leave formatted files untouched. It also checks that output is byte-identical across sandboxes, and that
 compiling leaves nothing in the temp directory, which macOS's sandbox shares
 between actions.
 

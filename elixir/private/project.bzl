@@ -9,28 +9,30 @@ env) and .formatter.exs when it was fetched:
 
 in the BUILD file beside mix.exs declares what `mix` gives the project:
 
-| Target    | As                                  | When                              |
-|-----------|-------------------------------------|-----------------------------------|
-| `config`  | config/*.exs                        | config/config.exs exists          |
-| `<app>`   | `mix compile`                       | always                            |
-| `test`    | `mix test`                          | <test_path>/test_helper.exs exists|
-| `format`  | `mix format --check-formatted`      | .formatter.exs exists             |
-| `lock`    | `mix deps.unlock --check-unused`    | mix.lock exists                   |
-| `iex`     | `iex -S mix` (`bazel run //:iex`)   | always; tagged manual             |
-| `release` | `MIX_ENV=prod mix release`          | `release = True`                  |
+| Target       | As                                         | When                               |
+|--------------|--------------------------------------------|------------------------------------|
+| `config`     | config/*.exs                               | config/config.exs exists           |
+| `<app>`      | `mix compile`                              | always                             |
+| `test`       | `mix test`                                 | <test_path>/test_helper.exs exists |
+| `format`     | `mix format --check-formatted`             | .formatter.exs exists              |
+| `format_fix` | `mix format` (`bazel run //:format_fix`)   | with `format`; tagged manual       |
+| `lock`       | `mix deps.unlock --check-unused`           | mix.lock exists                    |
+| `iex`        | `iex -S mix` (`bazel run //:iex`)          | always; tagged manual              |
+| `release`    | `MIX_ENV=prod mix release`                 | `release = True`                   |
 
 The app gets its name, version, application/0, elixirc_paths (per env, so
 test/support compiles under test), elixirc/erlc options and custom Mix
 compilers from mix.exs. The format test gets .formatter.exs's inputs and
 import_deps, and loads every dependency when it has plugins, as `mix format`
-does.
+does. `format_fix` is the same formatter over the same files, writing them
+back into the workspace; `format = False` or a dict sets both.
 
-Every target here that can be a root (the app, test, format, iex and release)
-gets `config` (when there is one) and `hub = <this lock's hub>`, so each
-compiles its graph as Mix in this directory would: path deps' Hex deps from
-this mix.lock, and this project's config. When the app is another project's
-path dependency, the other project's root sets both instead, and this
-project's config/ and mix.lock play no part, as under Mix.
+Every target here that can be a root (the app, test, format, format_fix, iex
+and release) gets `config` (when there is one) and `hub = <this lock's hub>`,
+so each compiles its graph as Mix in this directory would: path deps' Hex
+deps from this mix.lock, and this project's config. When the app is another
+project's path dependency, the other project's root sets both instead, and
+this project's config/ and mix.lock play no part, as under Mix.
 
 A target's dict (for the app, the macro's other arguments) sets its
 attributes over the defaults, each key replacing the default's value.
@@ -51,9 +53,13 @@ load(":beam_app.bzl", "elixir_app")
 load(":config.bzl", "elixir_config")
 load(":mix_project.bzl", "per_env")
 load(":release.bzl", "elixir_release")
-load(":test.bzl", "elixir_format_test", "elixir_iex", "elixir_test", "mix_lock_test")
+load(":test.bzl", "elixir_format_fix", "elixir_format_test", "elixir_iex", "elixir_test", "mix_lock_test")
 
 _ENVS = ["dev", "test", "prod"]
+
+# What `format` may set that `format_fix`, run by `bazel run`, doesn't take:
+# the attributes only a test has, and the fix target the test names.
+_TEST_ONLY_ATTRS = ["env_inherit", "fix_target", "flaky", "local", "shard_count", "size", "timeout"]
 
 def _under(path, pattern):
     path = path.rstrip("/")
@@ -162,7 +168,8 @@ def mix_project(
             extra_srcs, extra_data and extra_deps add to the default list
             where srcs, data and deps replace it.
         format: True, False, or a dict of elixir_format_test attributes.
-            Small by default.
+            Small by default. It switches format_fix too, which takes the
+            same attributes but for the test-only ones (size, timeout...).
         lock: True, False, or a dict of mix_lock_test attributes. Small by
             default.
         iex: True, False, or a dict of elixir_iex attributes.
@@ -252,7 +259,17 @@ def mix_project(
             size = "small",
             **root_attrs
         )
-        elixir_format_test(**merge_attrs(attrs, format_attrs, "format"))
+        attrs = merge_attrs(attrs, format_attrs, "format")
+        fix_name = attrs["name"] + "_fix"
+        attrs.setdefault("fix_target", "//{}:{}".format(native.package_name(), fix_name))
+        elixir_format_test(**attrs)
+
+        # `bazel run //:format_fix`: the same formatter over the same files
+        # (extra_srcs included), writing them back. Manual, as nothing builds
+        # it but that.
+        fix_attrs = {k: v for k, v in attrs.items() if k not in _TEST_ONLY_ATTRS}
+        fix_attrs.update(name = fix_name, tags = attrs.get("tags", []) + ["manual"])
+        elixir_format_fix(**fix_attrs)
 
     lock_attrs = _options(lock, "lock")
     if lock_attrs != None and _glob(["mix.lock"], []):
