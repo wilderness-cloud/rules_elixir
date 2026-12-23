@@ -1,0 +1,88 @@
+# A test's env names files by label, as a native test's does. $(rootpath) and
+# $(rlocationpath) (and $(location), $(execpath)) expand to absolute paths
+# into the test's runfiles: the driver changes into the project directory
+# before the suite runs, as `mix test` runs in the project root, and a
+# runfiles-relative path would break there. The rest of a value is
+# shell-expanded (${TEST_TMPDIR}).
+#
+#   bazel test //env/...
+
+load(
+    "@rules_elixir//elixir:defs.bzl",
+    "elixir_app",
+    "elixir_iex",
+    "elixir_run_test",
+    "elixir_test",
+)
+load(":analysis_test.bzl", "undeclared_label_test")
+
+elixir_app(
+    name = "motd",
+    srcs = glob(["lib/**/*.ex"]),
+    extra_applications = ["logger"],
+    mix_exs = "mix.exs",
+    version = "0.1.0",
+)
+
+# A tool from another repository, the way a suite takes a pinned Tailwind CLI
+# from `@multitool//tools/tailwindcss`: here GNU make, which the toolchain
+# pins for NIF builds (an alias to the platform's own repository).
+_TOOL = "@elixir_toolchains//:make"
+
+elixir_test(
+    name = "test",
+    size = "small",
+    srcs = glob(["test/**/*_test.exs"]),
+    app = ":motd",
+    data = [
+        "motd.txt",
+        _TOOL,
+    ],
+    env = {
+        "MOTD": "$(rootpath motd.txt)",
+        "MOTD_RLOCATION": "$(rlocationpath motd.txt)",
+        "SCRATCH": "${TEST_TMPDIR}/scratch",
+        "TOOL": "$(rootpath {})".format(_TOOL),
+        "TOOL_RLOCATION": "$(rlocationpath {})".format(_TOOL),
+    },
+    mix_exs = "mix.exs",
+    test_helper = "test/test_helper.exs",
+)
+
+# `mix run -e` changes into the project directory too.
+elixir_run_test(
+    name = "run",
+    size = "small",
+    app = ":motd",
+    data = ["motd.txt"],
+    env = {"MOTD": "$(rlocationpath motd.txt)"},
+    expr = "\"Hello from motd.txt\" = Motd.message()",
+    mix_exs = "mix.exs",
+)
+
+#   bazel run //env:iex      then Motd.message()
+elixir_iex(
+    name = "iex",
+    app = ":motd",
+    data = ["motd.txt"],
+    env = {"MOTD": "$(rootpath motd.txt)"},
+    mix_exs = "mix.exs",
+)
+
+# A label that isn't in data (or srcs, deps, app) fails at analysis, with
+# Bazel's own message. Manual: only the analysis test below builds it.
+elixir_test(
+    name = "undeclared_label",
+    srcs = glob(["test/**/*_test.exs"]),
+    app = ":motd",
+    env = {"MOTD": "$(rootpath motd.txt)"},
+    mix_exs = "mix.exs",
+    tags = ["manual"],
+    test_helper = "test/test_helper.exs",
+)
+
+undeclared_label_test(
+    name = "undeclared_label_test",
+    size = "small",
+    target_under_test = ":undeclared_label",
+)

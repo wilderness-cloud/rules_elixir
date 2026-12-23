@@ -80,6 +80,27 @@ default (`medium`), as suites vary. Set `size` in the dict to change either.
 The rules it calls are public too (see API), for projects that don't follow
 Mix's layout. [`examples/`](examples) uses them one by one.
 
+A test's `env` names files by label, as a native test's does. The label goes
+in the test's data:
+
+```starlark
+mix_project(
+    test = {
+        "extra_data": ["@multitool//tools/tailwindcss"],
+        "env": {"MIX_TAILWIND_PATH": "$(rootpath @multitool//tools/tailwindcss)"},
+    },
+)
+```
+
+`$(rootpath)` and `$(rlocationpath)` (and their plural forms) expand to
+absolute paths into the test's runfiles. A native test gets a relative path,
+but here the test changes into the project directory before it runs, as
+`mix test` runs in the project root, so a relative path would break.
+`$(location)` and `$(execpath)` mean `$(rootpath)`: a test has no exec root.
+The rest of a value is shell-expanded (`${TEST_TMPDIR}`). This holds for
+`elixir_test`, `elixir_run_test` and `elixir_iex`. See
+[`examples/env`](examples/env/BUILD.bazel).
+
 ### Path dependencies
 
 A project can take another in the repository as a path dependency
@@ -213,7 +234,7 @@ wrote it.
 | `elixir.override` | Per-package: `native` (`"precompiled"`, `"source"` or `"skip"`), `extra_priv`, `build_file`, `patches`, `compile_env`, `extra_deps` |
 | `elixir_app` / `erlang_app` | Compile one OTP application → `ErlangAppInfo` (lib dir tree). Records `compile_env` in the `.app`; beams are reproducible (no sandbox paths); `strict_deps` (default) fails on drift from `mix.exs`. `config` and `hub` apply when it is the root (built on its own); under another root, that root's do. `dep_env` compiles it as Mix compiles a dependency: `Mix.env()` is `:prod` (or the dep's `env:`) under the project's config. Generated Hex and git packages set it; a path dep's BUILD file can |
 | `elixir_config` | `config/*.exs` as compile-time config |
-| `elixir_test` | ExUnit as a Bazel test (JUnit XML, sharding, `--test_filter`, services, Ecto setup); `bazel coverage` writes LCOV (cover-compiled from debug info, `test_coverage[:ignore_modules]` honoured) |
+| `elixir_test` | ExUnit as a Bazel test (JUnit XML, sharding, `--test_filter`, services, Ecto setup, `env` with `$(rootpath)` as absolute paths); `bazel coverage` writes LCOV (cover-compiled from debug info, `test_coverage[:ignore_modules]` honoured) |
 | `elixir_run_test` | `mix run [--no-start] -e '…'` as a test, e.g. an architecture check from a precommit alias |
 | `elixir_format_test` | `mix format --check-formatted` via `Mix.Tasks.Format.formatter_for_file/2` (`import_deps` from Hex package repos, plugins from Bazel-built apps) |
 | `elixir_format_fix` | `bazel run` → `mix format`: the same attributes and formatter as `elixir_format_test`, writing the files it checks back into the workspace |

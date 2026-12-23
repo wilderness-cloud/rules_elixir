@@ -1,11 +1,14 @@
 # Unit tests for the rules' pure Starlark (`bazel test //...` at the root).
 # The rules themselves are exercised by examples/ and e2e/.
 
+load(":env_test.bzl", "env_test_suite")
 load(":lock_test.bzl", "lock_test_suite")
 load(":mix_project_test.bzl", "mix_project_test_suite")
 load(":native_test.bzl", "native_test_suite")
 load(":platforms_test.bzl", "platforms_test_suite")
 load(":root_test.bzl", "root_test_suite")
+
+env_test_suite(name = "env_tests")
 
 lock_test_suite(name = "lock_tests")
 
