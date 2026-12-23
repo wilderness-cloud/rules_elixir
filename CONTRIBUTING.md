@@ -88,10 +88,49 @@ or, without editing `MODULE.bazel`, pass
 
 ## Releasing
 
-Maintainers release by pushing a `vX.Y.Z` tag on `main`.
-[`release.yaml`](.github/workflows/release.yaml) then tests the tag, builds
-the archive and notes, and opens a draft GitHub release.
-[`publish.yaml`](.github/workflows/publish.yaml) opens the Bazel Central
-Registry's pull request as a draft, and the GitHub release is published. A
-maintainer listed in [`.bcr/metadata.template.json`](.bcr/metadata.template.json)
-approves the registry's pull request by marking it ready for review.
+### Versions
+
+- The first release is 0.1.0.
+- Until 1.0.0, a minor release (0.2.0) may break things. Each breaking change
+  is a commit marked `feat!:` or with a `BREAKING CHANGE:` footer, so the
+  release notes show it. A patch release (0.1.1) never breaks anything.
+- A release candidate, `vX.Y.Z-rc.N`, comes before a minor release that
+  breaks things, or before a big change. It goes to the registry like any
+  release. Every registry entry is permanent: a bad one is yanked (a registry
+  pull request adding it to the module's `yanked_versions`), never deleted.
+- 1.0.0 comes once the API has held still for real users.
+
+### Cutting a release
+
+Maintainers release by tagging a commit of `main` that CI passed, and pushing
+the tag:
+
+```fish
+git fetch origin
+git tag v0.1.0 origin/main && git push origin v0.1.0
+```
+
+A release candidate takes the same commands, with its `-rc.N` suffix:
+
+```fish
+git tag v0.2.0-rc.1 origin/main && git push origin v0.2.0-rc.1
+```
+
+The tag runs [`release.yaml`](.github/workflows/release.yaml):
+
+1. A gate fails unless the tag is `vX.Y.Z` or `vX.Y.Z-rc.N` and its commit is
+   on `main`.
+2. All of CI runs on the tag, macOS included.
+3. The archive and notes are built and attested, as a draft GitHub release
+   (a pre-release for a release candidate).
+4. [`publish.yaml`](.github/workflows/publish.yaml) opens the Bazel Central
+   Registry's pull request as a draft. A maintainer listed in
+   [`.bcr/metadata.template.json`](.bcr/metadata.template.json) approves it by
+   marking it ready for review.
+5. The GitHub release is published. A release candidate stays a
+   pre-release, never "latest".
+
+If the gate or CI fails, nothing is published. Delete the tag
+(`git push origin --delete v0.1.0 && git tag -d v0.1.0`), fix `main`, and tag
+again. [`.bcr/README.md`](.bcr/README.md) lists what the first release needs
+set up.
