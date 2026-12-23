@@ -1,16 +1,17 @@
 # The stock Phoenix app, as Bazel builds it. Mix still works for development
 # (`mix phx.server`, `iex -S mix`); this is what CI tests and releases.
 #
-#   bazel test //...        mix test, mix format --check-formatted, mix deps.unlock --check-unused
-#   bazel build //:release  MIX_ENV=prod mix assets.deploy && mix release
-#   bazel run //:iex        iex -S mix
+#   bazel test //...           mix test, mix format --check-formatted, mix deps.unlock --check-unused
+#   bazel run //:format_fix    mix format
+#   bazel build //:release     MIX_ENV=prod mix assets.deploy && mix release
+#   bazel run //:iex           iex -S mix
 
 load("@rules_elixir//phoenix:defs.bzl", "phoenix_assets", "phoenix_digest")
 load("@shop_deps//:mix.bzl", "mix_project")
 
 exports_files(["mix.lock"])
 
-# config, shop, test, format, lock, iex and release, from mix.exs and
+# config, shop, test, format, format_fix, lock, iex and release, from mix.exs and
 # .formatter.exs: the app's paths per env (test/support under test), its
 # application/0 and the phoenix_live_view compiler; the formatter's inputs,
 # import_deps and plugin.

@@ -2,6 +2,8 @@
 bazel-*
 user.bazelrc
 MODULE.bazel.lock
+# e2e/phoenix/test.sh's copy, should a run stop before removing it
+/e2e/.phoenix-format-fix/
 
 # Mix, when an example is run with it
 _build/

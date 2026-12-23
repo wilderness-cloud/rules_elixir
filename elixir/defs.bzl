@@ -7,6 +7,7 @@ load("//elixir/private:release.bzl", _ElixirReleaseInfo = "ElixirReleaseInfo", _
 load("//elixir/private:service.bzl", _TestServiceInfo = "TestServiceInfo", _test_service = "test_service")
 load(
     "//elixir/private:test.bzl",
+    _elixir_format_fix = "elixir_format_fix",
     _elixir_format_test = "elixir_format_test",
     _elixir_iex = "elixir_iex",
     _elixir_run_test = "elixir_run_test",
@@ -20,6 +21,7 @@ elixir_config = _elixir_config
 elixir_test = _elixir_test
 elixir_run_test = _elixir_run_test
 elixir_format_test = _elixir_format_test
+elixir_format_fix = _elixir_format_fix
 elixir_iex = _elixir_iex
 mix_lock_test = _mix_lock_test
 elixir_release = _elixir_release

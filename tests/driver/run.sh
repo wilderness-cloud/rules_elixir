@@ -22,6 +22,9 @@
 #               applies when it starts the app
 #   format      elixir_format_test passes, catches an unformatted file, and
 #               loads the project's config first
+#   format_fix  elixir_format_fix rewrites unformatted files in the workspace
+#               (not the runfiles), leaves formatted ones untouched, and
+#               exits 0; a file that won't parse fails it, named
 #   lock        mix_lock_test passes, and catches an orphaned lock entry
 #   iex         elixir_iex opens a shell on the built app, config :logger
 #               applied
@@ -497,6 +500,53 @@ printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths
   "config": {"entry": "apps/demo/config/spark.exs", "env": "dev"}}' >"$s3/format_spark.json"
 check "a Spark DSL the test can't load fails, naming it" \
   fails_saying "Missing.Dsl, which this test can't load" drive "$s3" format format_spark.json
+# mix_project names the fix target, which needs no mix deps.get.
+printf '{"project_dir": "apps/demo", "mix_exs": "apps/demo/mix.exs", "code_paths": [], "deps_paths": {},
+  "fix_target": "//apps/demo:format_fix"}' >"$s2/format_named.json"
+check "a failure names the fix target to bazel run" \
+  fails_saying "bazel run //apps/demo:format_fix" drive "$s2" format format_named.json
+
+# ── format_fix ──────────────────────────────────────────────────────────────
+# `bazel run` runs elixir_format_fix from its runfiles (the sandbox here) and
+# names the workspace, whose files the runfiles' are (copies here, so a write
+# through the runfiles shows).
+echo "format_fix"
+s4="$(sandbox 4)"
+ws="$work/workspace"
+mkdir -p "$ws/apps"
+cp -R "$s4/apps/demo" "$ws/apps/demo"
+for root in "$s4" "$ws"; do printf 'defmodule Ugly do\ndef x,do: 1\nend\n' >"$root/apps/demo/lib/ugly.ex"; done
+# Everything old: what the fix writes is then newer than the reference.
+find "$ws" -type f -exec touch -t 200001010000 {} +
+touch -t 200001010000 "$work/fix_ref"
+fix() { # fix [<spec>]: as `bazel run //apps/demo:format_fix` runs it; output in fix.log too
+  (export BUILD_WORKSPACE_DIRECTORY="$ws" && drive "$s4" format_fix "${1:-format.json}") 2>&1 | tee "$work/fix.log"
+}
+check "formats an unformatted file and exits 0" fix
+check "prints the file it changed, from the workspace root" grep -qx "apps/demo/lib/ugly.ex" "$work/fix.log"
+check "the file is as mix format writes it" \
+  diff <(printf 'defmodule Ugly do\n  def x, do: 1\nend\n') "$ws/apps/demo/lib/ugly.ex"
+check "formatted files are untouched (only ugly.ex is written)" \
+  test "$(cd "$ws" && find . -type f -newer "$work/fix_ref")" = "./apps/demo/lib/ugly.ex"
+check "writes the workspace's file, not the runfiles'" grep -qx "def x,do: 1" "$s4/apps/demo/lib/ugly.ex"
+cp "$ws/apps/demo/lib/ugly.ex" "$s4/apps/demo/lib/ugly.ex" # as the next build's runfiles have it
+check "the format test passes on the result" drive "$s4" format format.json
+check "run again, it changes nothing and exits 0" says "already formatted" fix
+check "it prints no file then" fails grep -q "\.ex$" "$work/fix.log"
+no_workspace() { (unset BUILD_WORKSPACE_DIRECTORY && drive "$s4" format_fix format.json); }
+check "outside bazel run (no BUILD_WORKSPACE_DIRECTORY) it fails, saying so" \
+  fails_saying 'run it with `bazel run`' no_workspace
+printf '{"project_dir": "../other_repo/demo", "mix_exs": null, "code_paths": [], "deps_paths": {}}' >"$s4/format_external.json"
+check "a project in another repository fails: it isn't the workspace's" \
+  fails_saying "external repository" fix format_external.json
+# As mix format: a file that fails to format is named and fails the run, and
+# the others are written anyway.
+for root in "$s4" "$ws"; do
+  printf 'defmodule Broken do\n' >"$root/apps/demo/lib/broken.ex"
+  printf 'defmodule Ugly2 do\ndef y,do: 2\nend\n' >"$root/apps/demo/lib/ugly2.ex"
+done
+check "a file that doesn't parse fails the run, naming it" fails_saying "failed for file: apps/demo/lib/broken.ex" fix
+check "the other files are formatted anyway" grep -qx "  def y, do: 2" "$ws/apps/demo/lib/ugly2.ex"
 
 # ── lock ────────────────────────────────────────────────────────────────────
 echo "lock"
