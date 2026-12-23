@@ -180,6 +180,76 @@ two projects' inputs overlap. `bazel query 'kind(elixir_format_fix, //...)'`
 lists the targets to put in `commands`. Keep the other languages'
 `format_multirun` as its own target.
 
+## Differences from Mix
+
+Bazel compiles each app in a sandbox, runs it from somewhere else, and builds
+every target a pattern matches. Two things follow that Mix doesn't prepare
+you for.
+
+### Paths fixed at compile time
+
+Under Mix, `__DIR__` and `__ENV__.file` name the source tree, which is still
+there when the code runs. Under Bazel they name the compile action's sandbox
+(`…/sandbox/linux-sandbox/<n>/execroot/_main/…`), which is gone by then. A
+path built from them at compile time and used at runtime points nowhere:
+
+```elixir
+# Under Bazel, dir/0 names a directory deleted once the module compiled.
+@migrations_dir Path.expand("../priv/repo/migrations", __DIR__)
+def dir, do: @migrations_dir
+```
+
+Resolve the path when the code runs instead:
+
+- **From the project root.** Tests, `elixir_run_test` and `elixir_iex` start
+  in the project's directory, as `mix test` does, so
+  `Path.expand("test/fixtures/order.json")` finds the same file under both.
+  A test reads only what is in its runfiles: its `srcs`, its `data`, and
+  what they depend on.
+- **With `Application.app_dir/2`**, for anything under `priv/`:
+  `Application.app_dir(:shop, "priv/repo/migrations")`. An app's `priv/`
+  goes with it, into tests and releases alike.
+
+Using `__DIR__` at compile time is fine: `@external_resource`, or an
+attribute that holds a file's contents
+(`File.read!(Path.join(__DIR__, "schema.json"))`), keeps nothing of the path.
+
+When a compiled module keeps a sandbox path among its constants, the compile
+warns, naming the module and the path, and links here. It doesn't fail the
+build, since a path that's only ever shown in a message is harmless. Paths to
+source files don't count (`__ENV__.file` kept as a location, as Ecto's query
+expressions keep it), and nor does what only `__mix_recompile__?/0` uses
+(`embed_templates` defines one), which only Mix calls. A beam with such a
+path also differs on every compile, since the sandbox's number does, so
+whatever depends on it misses the cache.
+
+### `bazel test //...` builds more than the tests
+
+`mix test` compiles for the test env alone. `bazel test //...` builds every
+target the pattern matches, tests or not. With `mix_project()`, that is the
+app and the release, which build for prod, beside the test, which builds the
+app for test. Prod and test are two configurations, as they are two `_build`
+directories under Mix, so every dependency compiles twice: once against the
+prod config and once against the test config.
+
+A job that only runs tests doesn't need the prod copy. To build only the
+tests and what they need, add this to `.bazelrc`:
+
+```
+test --build_tests_only
+```
+
+`bazel build` doesn't read the `test` section, so `bazel build //...` and
+releases are unaffected. `bazel test` and `bazel coverage` (which reads the
+`test` section too) change in two ways:
+
+- `bazel test //...` no longer checks that the app builds for prod, nor that
+  the release builds. Build them in the job that ships them.
+- `bazel coverage` skips the targets it's given that aren't tests, and an app
+  no test covers joins the combined report (at 0%) only as such a target, as
+  `//release:clock` does in [`examples/test.sh`](examples/test.sh). To keep
+  those, add `coverage --nobuild_tests_only`.
+
 ## Bazel version
 
 rules_elixir needs **Bazel 9.3.0 or later** (`bazel_compatibility` in
@@ -304,9 +374,11 @@ script behind `mix.bzl`. Each command is
 checked for both outcomes: it passes on good input, and fails on the input it
 exists to catch (drift, a failing test, an unformatted file, an orphaned lock
 entry). format_fix is checked to rewrite the workspace's copy of a file, not
-the runfiles', and to leave formatted files untouched. It also checks that output is byte-identical across sandboxes, and that
+the runfiles', and to leave formatted files untouched. It also checks that
+output is byte-identical across sandboxes, that
 compiling leaves nothing in the temp directory, which macOS's sandbox shares
-between actions.
+between actions, and that only a module keeping a sandbox path for runtime
+gets the warning about it.
 
 ```sh
 mise run driver
@@ -314,3 +386,7 @@ mise run driver
 
 The fixture keeps `mix.exs.fixture` / `mix.lock.fixture` under those names so
 editors and Dependabot don't treat it as a real project.
+
+## License
+
+rules_elixir is licensed under the Apache License 2.0. See [`LICENSE`](LICENSE).
